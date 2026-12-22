@@ -11,27 +11,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15, macos-15-intel]
+        os: [macos-15, macos-15-intel, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     defaults:
       run:
         shell: zsh -e {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Environment
         run: sw_vers; uname -m; python3 --version; whence -p uv headroom || echo "no uv, no headroom"; ls -d ~/.gemini 2>/dev/null || echo "no ~/.gemini"
       - name: Test suite
         run: python3 tests/run_tests.py
       - name: Dry run changes nothing
+        if: ${{ !cancelled() }}
         run: |
           snap() { find ~/.gemini ~/.headroom ~/Library/LaunchAgents ~/.local ~/Library/Application\ Support/antigravity-headroom-installer -print 2>/dev/null | sort || true; }
           snap > /tmp/a
           if whence -p uv; then ./install.sh --dry-run; else ./install.sh --dry-run && exit 1 || echo "stopped without uv, as expected"; fi
           snap > /tmp/b; diff /tmp/a /tmp/b
       - name: Install uv
+        if: ${{ !cancelled() }}
         run: whence -p uv || curl -LsSf https://astral.sh/uv/install.sh | sh
       - name: Clean install with real launchd
+        if: ${{ !cancelled() }}
         run: |
           export PATH="$HOME/.local/bin:$PATH"
           ./install.sh --dry-run

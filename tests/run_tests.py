@@ -3,7 +3,7 @@
 
 Usage: python3 tests/run_tests.py [name-filter]
 """
-import hashlib, http.server, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, traceback
+import hashlib, http.server, json, os, shutil, signal, socket, socketserver, subprocess, sys, tempfile, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -22,6 +22,11 @@ def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+class Server(http.server.ThreadingHTTPServer):
+    server_bind = socketserver.TCPServer.server_bind  # skip HTTPServer's reverse DNS lookup, slow on CI
+    daemon_threads = True
 
 
 class Box:
@@ -65,8 +70,7 @@ class Box:
                 time.sleep(delay)
                 try: self.send_response(code); self.end_headers(); self.wfile.write(body)
                 except OSError: pass
-        s = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), H)
-        s.daemon_threads = True
+        s = Server(("127.0.0.1", self.port), H)
         threading.Thread(target=s.serve_forever, daemon=True).start()
         box.servers.append(s)
 

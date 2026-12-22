@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Stand-in for the headroom CLI: --version, 'mcp serve' and 'proxy'. Behaviour comes from FAKE_* files next to HOME."""
-import hashlib, http.server, json, os, sys, time
+import hashlib, http.server, json, os, socketserver, sys, time
 flag = lambda n: os.path.exists(os.path.join(os.environ["HOME"], "FAKE_" + n))
 a = sys.argv[1:]
 if a[:1] == ["--version"]:
@@ -31,4 +31,6 @@ if a[:1] == ["proxy"]:
         def do_GET(self):
             self.send_response(200); self.end_headers()
             self.wfile.write(b'{"status":"healthy","ready":true,"version":"0.46.0"}')
-    http.server.ThreadingHTTPServer(("127.0.0.1", int(a[a.index("--port") + 1])), H).serve_forever()
+    class Server(http.server.ThreadingHTTPServer):
+        server_bind = socketserver.TCPServer.server_bind  # skip HTTPServer's reverse DNS lookup, slow on CI
+    Server(("127.0.0.1", int(a[a.index("--port") + 1])), H).serve_forever()
