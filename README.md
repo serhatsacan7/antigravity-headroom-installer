@@ -113,6 +113,8 @@ tests/integration.sh ~/.local/bin/headroom   # real launchd and real headroom, s
 
 On macOS 27.2 (Apple silicon, a Mac already in use): the test suite passed with 50 tests and 1 skipped (uv was installed), and `tests/integration.sh` passed.
 
+v1.0.1 adds the license and changes the version number; the installer logic is the same as in v1.0.0. The test suite and `tests/integration.sh` were run again for it on macOS 27.2 only.
+
 ### Not tested
 
 - The Antigravity app itself loading the MCP server. `doctor.sh` talks to the server directly, over the same stdio protocol.
@@ -120,3 +122,7 @@ On macOS 27.2 (Apple silicon, a Mac already in use): the test suite passed with 
 - The LaunchAgent after a logout or restart.
 - macOS 14 and older, and a Mac without the Command Line Tools.
 - Headroom versions other than those listed above.
+
+## License
+
+[MIT](LICENSE)

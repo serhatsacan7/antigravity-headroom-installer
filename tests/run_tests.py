@@ -230,7 +230,7 @@ def closed_stdin_counts_as_no(b):
 def bad_arguments(b):
     eq(b.run("install.sh", "--nope")[0], 2); eq(b.run("uninstall.sh", "--nope")[0], 2)
     rc, o = b.run("install.sh", "--yes", HEADROOM_PROXY_PORT="abc"); eq(rc, 1); has(o, "must be a port number")
-    eq(b.run("install.sh", "--version")[1].strip(), "1.0.0")
+    eq(b.run("install.sh", "--version")[1].strip(), "1.0.1")
 
 @test
 def no_headroom_and_no_uv(b):
