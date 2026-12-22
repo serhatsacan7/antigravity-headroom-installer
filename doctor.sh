@@ -5,12 +5,8 @@ setopt err_exit pipe_fail nounset
 # antigravity-headroom-installer: doctor.sh
 # Read-only health & end-to-end MCP verification (3 tools + JSON compress/retrieve SHA-256 check).
 
-PROXY_HOST="${HEADROOM_PROXY_HOST:-127.0.0.1}"
-PROXY_PORT="${HEADROOM_PROXY_PORT:-8787}"
-PROXY_URL="${HEADROOM_PROXY_URL:-http://${PROXY_HOST}:${PROXY_PORT}}"
-
-GEMINI_MD="${HOME}/.gemini/GEMINI.md"
-MCP_CONFIG="${HOME}/.gemini/config/mcp_config.json"
+SCRIPT_DIR="${0:A:h}"
+source "$SCRIPT_DIR/lib/common.zsh"
 
 PASS_COUNT=0
 WARN_COUNT=0
@@ -32,20 +28,10 @@ else
 fi
 
 # 2. Python3 check
-PYTHON_BIN=""
-for candidate in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
-  if [[ -x "$candidate" ]]; then
-    PYTHON_BIN="$candidate"
-    break
-  fi
-done
-if [[ -z "$PYTHON_BIN" ]] && command -v python3 >/dev/null 2>&1; then
-  PYTHON_BIN="$(command -v python3)"
-fi
-if [[ -n "$PYTHON_BIN" ]]; then
+if find_python; then
   pass "python3 available: $PYTHON_BIN"
 else
-  fail "python3 not found (remaining checks require it)"
+  fail "Python 3.8+ not found (remaining checks require it). Install with: xcode-select --install"
   summary
   exit 1
 fi
@@ -73,13 +59,12 @@ fi
 
 # 4. Resolve Headroom CLI
 HEADROOM_BIN="${HEADROOM_BIN:-$MCP_CMD}"
-if [[ -z "$HEADROOM_BIN" ]] && command -v headroom >/dev/null 2>&1; then
-  HEADROOM_BIN="$(command -v headroom)"
-fi
+# A bare command name is valid in mcp_config.json; resolve it through PATH.
+[[ "$HEADROOM_BIN" == */* ]] || HEADROOM_BIN="$(whence -p "${HEADROOM_BIN:-headroom}" || true)"
 
 CLI_VER="unknown"
 if [[ -n "$HEADROOM_BIN" && -x "$HEADROOM_BIN" ]]; then
-  CLI_VER="$("$HEADROOM_BIN" --version 2>/dev/null | awk '{print $NF}' || echo unknown)"
+  CLI_VER="$(headroom_version "$HEADROOM_BIN")"
   pass "Headroom CLI executable: $HEADROOM_BIN (version: $CLI_VER)"
 else
   fail "Headroom CLI not found or not executable: ${HEADROOM_BIN:-unset}"
@@ -125,43 +110,7 @@ elif [[ "$HTTP_CODE" != 2?? ]]; then
   fail "Headroom Proxy returned HTTP ${HTTP_CODE} at ${HEALTH_URL}"
 else
   # Output: line 1 = ok|bad, line 2 = version, line 3 = detail
-  HEALTH_CHECK="$("$PYTHON_BIN" - "$HEALTH_JSON" <<'PY'
-import json, sys
-
-def report(verdict, version, detail):
-    print(verdict, version, detail, sep="\n")
-    sys.exit(0)
-
-body = sys.argv[1]
-if not body.strip():
-    report("bad", "unknown", "empty response body")
-try:
-    data = json.loads(body)
-except ValueError as exc:
-    report("bad", "unknown", f"invalid JSON: {exc}; body starts with {ascii(body[:80])}")
-if not isinstance(data, dict):
-    report("bad", "unknown", f"expected a JSON object, got {type(data).__name__}")
-
-version = data.get("version")
-if not isinstance(version, str) or not version.strip():
-    version = "unknown"
-version = " ".join(version.split())
-
-problems = []
-if "status" not in data:
-    problems.append("missing field 'status'")
-elif data["status"] != "healthy":
-    problems.append(f"status is {json.dumps(data['status'])}, expected \"healthy\"")
-if "ready" not in data:
-    problems.append("missing field 'ready'")
-elif data["ready"] is not True:
-    problems.append(f"ready is {json.dumps(data['ready'])}, expected boolean true")
-
-if problems:
-    report("bad", version, "; ".join(problems))
-report("ok", version, f"status=healthy ready=true version={version}")
-PY
-)" || HEALTH_CHECK=$'bad\nunknown\nhealth validator crashed (see error above)'
+  HEALTH_CHECK="$(config health "$HEALTH_JSON")" || HEALTH_CHECK=$'bad\nunknown\nhealth validator crashed (see error above)'
   HEALTH_VERDICT="${HEALTH_CHECK%%$'\n'*}"
   HEALTH_REST="${HEALTH_CHECK#*$'\n'}"
   PROXY_VER="${HEALTH_REST%%$'\n'*}"
@@ -173,11 +122,33 @@ PY
     fail "Headroom Proxy not healthy at ${HEALTH_URL}: ${HEALTH_DETAIL}"
   fi
   if [[ "$CLI_VER" != "unknown" && "$PROXY_VER" != "unknown" && "$CLI_VER" != "$PROXY_VER" ]]; then
-    warn "Version skew: CLI/MCP=${CLI_VER} vs Proxy=${PROXY_VER}"
+    if is_tested_pair "$CLI_VER" "$PROXY_VER"; then
+      warn "Version skew: CLI/MCP=${CLI_VER} vs Proxy=${PROXY_VER} (tested, compatible)"
+    else
+      warn "Version skew: CLI/MCP=${CLI_VER} vs Proxy=${PROXY_VER} (untested combination)"
+    fi
   fi
 fi
 
-# 7. End-to-end MCP stdio check (3 tools + JSON compress/retrieve SHA-256)
+# 7. Our LaunchAgent, if installed, must be the process that owns the port. If another proxy
+#    owns it, launchd restarts ours forever and the two race for the port at the next login.
+if [[ -f "$PLIST_PATH" ]]; then
+  AGENT_PORT="$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments' "$PLIST_PATH" 2>/dev/null | awk 'p{print $1; exit} $1=="--port"{p=1}')" || AGENT_PORT=""
+  AGENT_PID="$(agent_pid)"
+  OWNER_PID="$(listener_pid "${AGENT_PORT:-$PROXY_PORT}")"
+  OWNER_PPID="$(ps -o ppid= -p "${OWNER_PID:-0}" 2>/dev/null | tr -d ' ')" || OWNER_PPID=""
+  if [[ -n "$OWNER_PID" && -n "$AGENT_PID" && ( "$OWNER_PID" == "$AGENT_PID" || "$OWNER_PPID" == "$AGENT_PID" ) ]]; then
+    pass "LaunchAgent ${PLIST_LABEL} owns port ${AGENT_PORT} (pid ${AGENT_PID})"
+  elif ! agent_loaded; then
+    warn "LaunchAgent ${PLIST_LABEL} is installed but not loaded"
+  elif [[ -n "$OWNER_PID" ]]; then
+    fail "LaunchAgent ${PLIST_LABEL} cannot start: port ${AGENT_PORT} belongs to another process (pid ${OWNER_PID}: $(ps -o command= -p "$OWNER_PID" 2>/dev/null)). It is restarting in a loop; run ./uninstall.sh or remove that agent"
+  else
+    fail "LaunchAgent ${PLIST_LABEL} is loaded but nothing listens on port ${AGENT_PORT}"
+  fi
+fi
+
+# 8. End-to-end MCP stdio check (3 tools + JSON compress/retrieve SHA-256)
 if [[ -n "$HEADROOM_BIN" && -x "$HEADROOM_BIN" ]] && (( PROXY_READY )); then
   MCP_RESULT="$("$PYTHON_BIN" - "$HEADROOM_BIN" "$PROXY_URL" <<'PY'
 import hashlib, json, subprocess, sys, threading

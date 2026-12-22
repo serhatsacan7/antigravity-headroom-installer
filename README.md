@@ -1,44 +1,99 @@
 # antigravity-headroom-installer
 
-Portable macOS (`zsh`) installer, health checker (`doctor.sh`), and safe uninstaller for **Antigravity + Headroom Proxy & MCP**.
+Installer, health check and uninstaller that connect **Google Antigravity** to **[Headroom](https://github.com/headroomlabs-ai/headroom)** (local context-compression proxy + MCP server) on macOS.
 
-## Package Structure
+This is an independent project. It is not affiliated with Google or Headroom Labs.
 
-```text
-antigravity-headroom-installer/
-├── README.md
-├── install.sh
-├── doctor.sh
-├── uninstall.sh
-└── templates/
-    └── GEMINI.md
-```
+## Requirements
 
-## Quick Start
+- macOS with a logged-in desktop session (a plain SSH session cannot start the LaunchAgent)
+- Python 3.8+ (comes with the Command Line Tools: `xcode-select --install`)
+- The `headroom` CLI, or [uv](https://docs.astral.sh/uv/getting-started/installation/) so the installer can install it (about 700 MB)
+
+## Install
 
 ```zsh
-chmod +x install.sh doctor.sh uninstall.sh
-./install.sh --dry-run   # Preview all actions without changing anything
-./install.sh             # Interactive install with confirmation prompts
-./doctor.sh              # Verify CLI, Proxy, MCP config, GEMINI.md, and 3-tool SHA-256 round-trip
+git clone https://github.com/serhatsacan7/antigravity-headroom-installer.git
+cd antigravity-headroom-installer
+./install.sh --dry-run   # shows the plan, changes nothing
+./install.sh             # asks before each change
 ```
 
-### Non-Interactive Mode
+Then restart Antigravity. Check the setup at any time with `./doctor.sh`.
+
+Run it as your normal user, without `sudo`. Each macOS account needs its own install.
+
+| Option | Effect |
+|---|---|
+| `--dry-run` | Show the plan only |
+| `-y`, `--yes` | Answer yes to every question |
+| `--replace-existing` | Replace a `headroom` MCP entry that this installer did not create |
+| `--skip-doctor` | Skip the final verification |
+
+| Variable | Default |
+|---|---|
+| `HEADROOM_BIN` | newest `headroom` in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or `PATH` |
+| `HEADROOM_PROXY_PORT` / `HEADROOM_PROXY_HOST` | `8787` / `127.0.0.1` |
+| `HEADROOM_START_TIMEOUT` | `120` seconds |
+
+Exit codes of `install.sh`: `0` installed, `1` failed and rolled back, `2` bad option, `3` incomplete because a step was declined or skipped.
+
+## What it changes
+
+| Item | Change |
+|---|---|
+| `~/.gemini/config/mcp_config.json` | Adds `mcpServers.headroom`. Other servers and settings are kept. |
+| `~/.gemini/GEMINI.md` | Appends the section in [`templates/GEMINI.md`](templates/GEMINI.md) (written in Turkish; edit it before installing if you prefer another language). |
+| `~/Library/LaunchAgents/com.antigravity.headroom-proxy.plist` | Created **only if** nothing is listening on the port and no other LaunchAgent runs a Headroom proxy there. |
+| `~/Library/Application Support/antigravity-headroom-installer/` | Record of the changes, and backups. |
+| Headroom CLI | Installed with uv only if missing: `headroom-ai[proxy,mcp]==0.46.0` |
+
+- **Existing proxy:** used as it is. It is never stopped, upgraded or reconfigured.
+- **Existing `headroom` MCP entry:** kept, unless you pass `--replace-existing`.
+- **Running it again:** changes nothing if everything is already in place.
+- **Failure or Ctrl-C:** files and the LaunchAgent go back to their previous state. A CLI that uv just installed is kept, and the installer says so.
+
+Headroom itself has a telemetry beacon. Run `headroom telemetry` to see what it sends and how to turn it off.
+
+## Uninstall
 
 ```zsh
-./install.sh --yes
-./uninstall.sh --yes
+./uninstall.sh --dry-run
+./uninstall.sh
 ```
 
-## What `install.sh` Does
+It removes only what the installer recorded. Config files you have not touched since installation are restored byte for byte. Entries you edited, or that the installer did not add, are kept and reported. The Headroom CLI, `~/.headroom` data, logs in `~/Library/Logs/headroom-proxy*.log` and the backups stay.
 
-1. Checks macOS (`Darwin`), Homebrew (`/opt/homebrew/bin` or `/usr/local/bin`), and `python3`.
-2. Detects existing `headroom` binaries (`~/.local/bin/headroom`, `/opt/homebrew/bin/headroom`, `/usr/local/bin/headroom`). If multiple versions exist, selects the newest semver binary and warns about version skew.
-3. Checks `http://127.0.0.1:8787/health` (override with `HEADROOM_PROXY_HOST` / `HEADROOM_PROXY_PORT`). If no proxy is running, asks confirmation to create and load `~/Library/LaunchAgents/com.antigravity.headroom-proxy.plist`.
-4. Backs up `~/.gemini/config/mcp_config.json` and idempotently upserts `mcpServers.headroom` while preserving all other MCP servers.
-5. Backs up `~/.gemini/GEMINI.md` and idempotently appends `templates/GEMINI.md` (`## Headroom MCP Kullanım Kuralı`) while preserving all existing instructions and checking the 24,000-byte per-file limit.
-6. Runs `doctor.sh` to verify all 3 MCP tools (`headroom_compress`, `headroom_retrieve`, `headroom_stats`) and JSON compress/retrieve SHA-256 integrity.
+If you installed a copy from before v1.0.0, there is no record of its changes: the LaunchAgent is still removed, but delete the `headroom` MCP entry and the `## Headroom MCP Kullanım Kuralı` section by hand.
 
-## Notes on Proxy vs MCP Version Differences
+## Version compatibility
 
-If Homebrew and `uv` both installed `headroom` on the target Mac, the running Proxy (`0.30.x`) and the MCP CLI (`0.46.x`) may have different versions. `install.sh` and `doctor.sh` detect and report this skew without breaking existing LaunchAgents.
+The CLI/MCP server and the proxy can come from different installations, for example uv and an older pip install started by your own LaunchAgent. The installer reports a difference and never changes versions by itself.
+
+Tested by compressing content, then retrieving it **through the proxy** from a client with a separate store, and comparing it with the original:
+
+| CLI/MCP | Proxy | Result |
+|---|---|---|
+| 0.46.0 | 0.46.0 | Compatible |
+| 0.46.0 | 0.30.0 | Compatible |
+| other | other | Not tested: `doctor.sh` warns |
+
+This covers the three MCP tools (`headroom_compress`, `headroom_retrieve`, `headroom_stats`). It does not mean that an old proxy has the features or fixes of a newer one.
+
+## Troubleshooting
+
+| Message | Meaning |
+|---|---|
+| `LaunchAgent … cannot start: port … belongs to another process` | Two proxies compete for the port. Run `./uninstall.sh`, or remove the agent you do not want. |
+| `Another LaunchAgent already runs a Headroom proxy` | Your own agent exists but is not answering. Restart it with the printed command. |
+| `This Headroom CLI cannot serve MCP` | Headroom was installed without the `mcp` extra. Run the printed command. |
+| `The proxy did not become healthy` | See `~/Library/Logs/headroom-proxy.err.log`. |
+
+## Tests
+
+```zsh
+python3 tests/run_tests.py               # throwaway HOME folders, fake launchctl and headroom
+tests/integration.sh ~/.local/bin/headroom   # real launchd and real headroom, separate label and port
+```
+
+<!-- RESULTS -->

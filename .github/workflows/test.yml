@@ -1,0 +1,67 @@
+name: test
+# Release branches and manual runs only, to keep runner use low.
+on:
+  push:
+    branches: ["release/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  clean-mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: zsh -e {0}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Environment
+        run: sw_vers; uname -m; python3 --version; whence -p uv headroom || echo "no uv, no headroom"; ls -d ~/.gemini 2>/dev/null || echo "no ~/.gemini"
+      - name: Test suite
+        run: python3 tests/run_tests.py
+      - name: Dry run changes nothing
+        run: |
+          snap() { find ~/.gemini ~/.headroom ~/Library/LaunchAgents ~/.local ~/Library/Application\ Support/antigravity-headroom-installer -print 2>/dev/null | sort || true; }
+          snap > /tmp/a
+          if whence -p uv; then ./install.sh --dry-run; else ./install.sh --dry-run && exit 1 || echo "stopped without uv, as expected"; fi
+          snap > /tmp/b; diff /tmp/a /tmp/b
+      - name: Install uv
+        run: whence -p uv || curl -LsSf https://astral.sh/uv/install.sh | sh
+      - name: Clean install with real launchd
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          ./install.sh --dry-run
+          ./install.sh --yes
+          cp ~/.gemini/GEMINI.md /tmp/g; cp ~/.gemini/config/mcp_config.json /tmp/m
+      - name: Reinstall changes nothing
+        run: ./install.sh --yes; cmp ~/.gemini/GEMINI.md /tmp/g; cmp ~/.gemini/config/mcp_config.json /tmp/m
+      - name: Second user account shares the running proxy
+        run: |
+          sudo sysadminctl -addUser ahitest -password "$(uuidgen)" -home /Users/ahitest 2>&1 | tail -2
+          sudo createhomedir -c -u ahitest >/dev/null 2>&1 || true
+          sudo cp "$(PATH="$HOME/.local/bin:$PATH" whence -p uv)" /usr/local/bin/uv
+          sudo cp -R "$PWD" /Users/Shared/ahi; sudo chown -R ahitest /Users/Shared/ahi
+          cd /Users/Shared/ahi
+          sudo -u ahitest -H env PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin ./install.sh --yes
+          sudo -u ahitest -H env PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin ./uninstall.sh --yes
+          sudo test ! -e /Users/ahitest/.gemini/GEMINI.md
+      - name: Uninstall leaves nothing behind
+        run: |
+          ./uninstall.sh --yes
+          test ! -e ~/.gemini/GEMINI.md; test ! -e ~/.gemini/config/mcp_config.json
+          test ! -e ~/Library/LaunchAgents/com.antigravity.headroom-proxy.plist
+          ! launchctl print gui/$(id -u)/com.antigravity.headroom-proxy 2>/dev/null
+          sleep 3; ! curl -s -m 3 http://127.0.0.1:8787/health
+      - name: Second user without a desktop session is rolled back
+        run: |
+          cd /Users/Shared/ahi
+          sudo -u ahitest -H env PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin ./install.sh --yes > /tmp/o 2>&1 && { cat /tmp/o; exit 1; } || true
+          cat /tmp/o; grep -q "Rollback complete" /tmp/o
+          sudo test ! -e /Users/ahitest/Library/LaunchAgents/com.antigravity.headroom-proxy.plist
+      - name: Proxy log
+        if: failure()
+        run: tail -40 ~/Library/Logs/headroom-proxy.err.log || true

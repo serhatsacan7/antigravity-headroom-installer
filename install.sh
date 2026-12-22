@@ -3,395 +3,351 @@ emulate -L zsh
 setopt err_exit pipe_fail nounset
 
 # antigravity-headroom-installer: install.sh
-# Idempotent, portable macOS + zsh installer for Antigravity + Headroom Proxy & MCP.
+# Idempotent macOS installer for Antigravity + Headroom Proxy & MCP. Rolls back on failure.
 
 SCRIPT_DIR="${0:A:h}"
+source "$SCRIPT_DIR/lib/common.zsh"
 TEMPLATE_GEMINI="$SCRIPT_DIR/templates/GEMINI.md"
-
-PROXY_HOST="${HEADROOM_PROXY_HOST:-127.0.0.1}"
-PROXY_PORT="${HEADROOM_PROXY_PORT:-8787}"
-PROXY_URL="http://${PROXY_HOST}:${PROXY_PORT}"
-
-GEMINI_DIR="${HOME}/.gemini"
-GEMINI_MD="${GEMINI_DIR}/GEMINI.md"
-GEMINI_CFG_DIR="${GEMINI_DIR}/config"
-MCP_CONFIG="${GEMINI_CFG_DIR}/mcp_config.json"
-
-PLIST_LABEL="com.antigravity.headroom-proxy"
-PLIST_PATH="${HOME}/Library/LaunchAgents/${PLIST_LABEL}.plist"
 LOG_DIR="${HOME}/Library/Logs"
+START_TIMEOUT="${HEADROOM_START_TIMEOUT:-120}"
 
 AUTO_YES=0
 DRY_RUN=0
 SKIP_DOCTOR=0
+REPLACE_EXISTING=0
 
 usage() {
-  cat <<'EOF'
+  cat <<'USAGE'
 Usage: ./install.sh [OPTIONS]
 
 Options:
-  -y, --yes          Approve all confirmation prompts automatically
-  --dry-run          Show planned actions without modifying any files
-  --skip-doctor      Skip final doctor.sh verification
-  -h, --help         Show this help message
-EOF
+  -y, --yes            Approve all confirmation prompts automatically
+  --dry-run            Show planned actions; changes nothing
+  --replace-existing   Replace a 'headroom' MCP entry this installer did not create
+                       (uninstall.sh restores the old one)
+  --skip-doctor        Skip the final doctor.sh verification
+  --version            Show the installer version
+  -h, --help           Show this help message
+
+Environment:
+  HEADROOM_BIN           Use this headroom executable instead of searching for one
+  HEADROOM_PROXY_PORT    Proxy port (default 8787)
+  HEADROOM_PROXY_HOST    Proxy host (default 127.0.0.1)
+  HEADROOM_START_TIMEOUT Seconds to wait for a new proxy (default 120)
+USAGE
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -y|--yes) AUTO_YES=1 ;;
     --dry-run) DRY_RUN=1 ;;
+    --replace-existing) REPLACE_EXISTING=1 ;;
     --skip-doctor) SKIP_DOCTOR=1 ;;
+    --version) print "$VERSION"; exit 0 ;;
     -h|--help) usage; exit 0 ;;
-    *) print -u2 "Unknown option: $1"; usage; exit 2 ;;
+    *) print -u2 "Unknown option: $1"; usage >&2; exit 2 ;;
   esac
   shift
 done
 
-info()  { print "[INFO]  $*"; }
-warn()  { print -u2 "[WARN]  $*"; }
-error() { print -u2 "[ERROR] $*"; }
+TAG=""
+(( DRY_RUN )) && TAG="[DRY-RUN] "
+info()  { print -r -- "[INFO]  ${TAG}$*"; }
+warn()  { print -r -u2 -- "[WARN]  ${TAG}$*"; }
+error() { print -r -u2 -- "[ERROR] ${TAG}$*"; }
 
 confirm() {
-  local prompt="$1"
-  if (( DRY_RUN )); then
-    info "[DRY-RUN] Would ask confirmation: $prompt"
-    return 0
-  fi
-  if (( AUTO_YES )); then
-    info "Auto-approved: $prompt"
-    return 0
-  fi
+  if (( DRY_RUN )); then info "Would ask: $1"; return 0; fi
+  if (( AUTO_YES )); then info "Auto-approved: $1"; return 0; fi
   local reply=""
-  read -r "reply?${prompt} [y/N]: "
+  read -r "reply?$1 [y/N]: " || true
   [[ "$reply" == [yY] || "$reply" == [yY][eE][sS] ]]
 }
 
-backup_file() {
-  local target="$1"
-  if [[ -f "$target" ]]; then
-    local ts
-    ts="$(date +%Y%m%d_%H%M%S)"
-    local bak="${target}.bak.${ts}"
-    if (( DRY_RUN )); then
-      info "[DRY-RUN] Would backup $target -> $bak"
-    else
-      cp -p "$target" "$bak"
-      info "Backup created: $bak"
-    fi
-  fi
+# --- Rollback -------------------------------------------------------------
+typeset -a UNDO_FILES CREATED_DIRS SKIPPED
+typeset -A UNDO_BACKUP
+UNDO_FILES=(); CREATED_DIRS=(); SKIPPED=(); UNDO_BACKUP=()
+AGENT_TOUCHED=0
+AGENT_WAS_LOADED=0
+CLI_INSTALLED=0
+FINISHED=0
+RUN_ID="$(date +%Y%m%d_%H%M%S)_$$"
+
+make_dir() {
+  local d="$1"
+  local -a missing
+  missing=()
+  while [[ ! -d "$d" ]]; do missing=("$d" "${missing[@]}"); d="${d:h}"; done
+  mkdir -p "$1"
+  CREATED_DIRS+=("${missing[@]}")
 }
 
-# 1. OS & Shell check
-if [[ "$(uname -s)" != "Darwin" ]]; then
-  error "This installer supports macOS (Darwin) only."
-  exit 1
+# Remember how to undo a change to $1. Sets BACKUP to the copy, or "" for a new file.
+protect() {
+  BACKUP=""
+  if [[ -e "$1" ]]; then
+    BACKUP="${BACKUP_DIR}/${1:t}.${RUN_ID}"
+    cp -p "$1" "$BACKUP"
+    [[ "$1" == "$STATE_FILE" ]] || info "Backup created: $BACKUP"
+  fi
+  UNDO_FILES+=("$1")
+  UNDO_BACKUP[$1]="$BACKUP"
+}
+
+on_exit() {
+  local code=$?
+  trap - EXIT INT TERM HUP
+  (( FINISHED || DRY_RUN )) && exit $code
+  setopt no_err_exit
+  if (( ${#UNDO_FILES} || AGENT_TOUCHED || ${#CREATED_DIRS} )); then
+    error "Installation failed. Rolling back..."
+    local f b failed=0
+    (( AGENT_TOUCHED )) && launchctl bootout "${LAUNCHD_DOMAIN}/${PLIST_LABEL}" 2>/dev/null
+    for f in "${(@Oa)UNDO_FILES}"; do
+      b="${UNDO_BACKUP[$f]}"
+      if [[ -n "$b" ]]; then
+        cat "$b" > "$f" || { failed=1; error "Could not restore $f. Your copy: $b"; }
+      else
+        rm -f "$f" || { failed=1; error "Could not remove $f"; }
+      fi
+    done
+    if (( AGENT_WAS_LOADED )); then
+      launchctl bootstrap "$LAUNCHD_DOMAIN" "$PLIST_PATH" || { failed=1; error "Could not reload $PLIST_PATH"; }
+    fi
+    (( failed )) || for b in "${(@v)UNDO_BACKUP}"; do [[ -n "$b" ]] && rm -f "$b"; done
+    for f in "${(@Oa)CREATED_DIRS}"; do rmdir "$f" 2>/dev/null; done
+    if (( failed )); then
+      error "Rollback incomplete. See the messages above."
+    else
+      error "Rollback complete. Your previous configuration is back in place."
+    fi
+  else
+    error "Installation stopped. No configuration was changed."
+  fi
+  (( CLI_INSTALLED )) && warn "The Headroom CLI that was just installed was kept. Remove it with: uv tool uninstall headroom-ai"
+  (( code )) || code=1
+  exit $code
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+die() { error "$1"; exit 1; }
+
+# --- 1. Preconditions -----------------------------------------------------
+[[ "$(uname -s)" == "Darwin" ]] || die "This installer supports macOS (Darwin) only."
+(( EUID != 0 )) || die "Do not run this installer with sudo. It configures the current user only."
+[[ "$PROXY_PORT" == <1-65535> ]] || die "HEADROOM_PROXY_PORT must be a port number, got '$PROXY_PORT'."
+[[ "$START_TIMEOUT" == <1-3600> ]] || die "HEADROOM_START_TIMEOUT must be 1-3600 seconds, got '$START_TIMEOUT'."
+[[ -f "$TEMPLATE_GEMINI" ]] || die "Template not found: $TEMPLATE_GEMINI"
+find_python || die "Python 3.8+ is required. Install the Command Line Tools with: xcode-select --install"
+
+# Read existing files first, so a broken one stops us before anything is changed.
+config mcp-plan "$MCP_CONFIG" - - >/dev/null || exit 1
+GEMINI_STATUS="$(config gemini-plan "$GEMINI_MD" "$TEMPLATE_GEMINI")" || exit 1
+
+# --- 2. Proxy state -------------------------------------------------------
+# healthy | unhealthy (something answers or hangs) | absent (connection refused)
+probe_proxy() {
+  local max_time="$1" raw rc=0 check
+  PROXY_VER="unknown"
+  PROXY_DETAIL=""
+  raw="$(curl -s --max-time "$max_time" -w '\n%{http_code}' "${PROXY_URL}/health" 2>/dev/null)" || rc=$?
+  if (( rc == 7 )); then PROXY_STATE=absent; return 0; fi
+  PROXY_STATE=unhealthy
+  if (( rc )); then PROXY_DETAIL="no valid answer within ${max_time}s (curl exit ${rc})"; return 0; fi
+  if [[ "${raw##*$'\n'}" != 2?? ]]; then PROXY_DETAIL="HTTP ${raw##*$'\n'}"; return 0; fi
+  check="$(config health "${raw%$'\n'*}")"
+  PROXY_DETAIL="${check##*$'\n'}"
+  PROXY_VER="${${check#*$'\n'}%%$'\n'*}"
+  [[ "$check" == ok$'\n'* ]] && PROXY_STATE=healthy
+  return 0
+}
+
+probe_proxy 5
+if [[ "$PROXY_STATE" == unhealthy ]]; then
+  info "Port ${PROXY_PORT} is in use but not healthy yet (${PROXY_DETAIL}). Retrying..."
+  for _ in 1 2 3; do
+    sleep 2
+    probe_proxy 10
+    [[ "$PROXY_STATE" == unhealthy ]] || break
+  done
+fi
+if [[ "$PROXY_STATE" == unhealthy ]]; then
+  die "Something is already using ${PROXY_URL} but is not a healthy Headroom proxy: ${PROXY_DETAIL}. Fix or stop it, or choose another HEADROOM_PROXY_PORT."
+fi
+if [[ "$PROXY_STATE" == absent ]]; then
+  [[ "$PROXY_HOST" == (127.0.0.1|localhost) && -z "${HEADROOM_PROXY_URL:-}" ]] ||
+    die "No proxy at ${PROXY_URL}. This installer only starts proxies on 127.0.0.1."
+  OTHERS="$(config other-agents "$AGENTS_DIR" "$PLIST_LABEL" "$PROXY_PORT")"
+  [[ -z "$OTHERS" ]] ||
+    die "Another LaunchAgent already runs a Headroom proxy on port ${PROXY_PORT} but it is not answering: ${OTHERS//$'\n'/, }. Restart it (launchctl kickstart -k ${LAUNCHD_DOMAIN}/${OTHERS%%$'\n'*}) and run this again. A second agent would fight over the port."
 fi
 
-# 2. Detect Homebrew & Python3
-BREW_BIN=""
-for candidate in /opt/homebrew/bin/brew /usr/local/bin/brew; do
-  if [[ -x "$candidate" ]]; then
-    BREW_BIN="$candidate"
-    break
-  fi
-done
-if [[ -z "$BREW_BIN" ]] && command -v brew >/dev/null 2>&1; then
-  BREW_BIN="$(command -v brew)"
-fi
-if [[ -n "$BREW_BIN" ]]; then
-  info "Homebrew detected: $BREW_BIN"
+# --- 3. Headroom CLI ------------------------------------------------------
+if [[ -n "${HEADROOM_BIN:-}" ]]; then
+  [[ -x "$HEADROOM_BIN" ]] || die "HEADROOM_BIN is not executable: $HEADROOM_BIN"
+  HEADROOM_BIN="${HEADROOM_BIN:a}"
 else
-  warn "Homebrew not found. Continuing with PATH / uv / python3 detection."
-fi
-
-PYTHON_BIN=""
-for candidate in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
-  if [[ -x "$candidate" ]]; then
-    PYTHON_BIN="$candidate"
-    break
-  fi
-done
-if [[ -z "$PYTHON_BIN" ]] && command -v python3 >/dev/null 2>&1; then
-  PYTHON_BIN="$(command -v python3)"
-fi
-if [[ -z "$PYTHON_BIN" ]]; then
-  error "python3 is required for safe JSON and MCP verification."
-  exit 1
-fi
-
-# 3. Detect existing Headroom CLI installations (handle multiple versions safely)
-typeset -a FOUND_HEADROOM
-FOUND_HEADROOM=()
-for candidate in \
-  "${HOME}/.local/bin/headroom" \
-  "/opt/homebrew/bin/headroom" \
-  "/usr/local/bin/headroom"
-do
-  if [[ -x "$candidate" ]]; then
-    FOUND_HEADROOM+=("$candidate")
-  fi
-done
-if command -v headroom >/dev/null 2>&1; then
-  local cmd_hr
-  cmd_hr="$(command -v headroom)"
-  if (( ${FOUND_HEADROOM[(Ie)$cmd_hr]} == 0 )); then
-    FOUND_HEADROOM+=("$cmd_hr")
-  fi
-fi
-
-HEADROOM_BIN=""
-HEADROOM_VER=""
-if (( ${#FOUND_HEADROOM[@]} > 1 )); then
-  warn "Multiple headroom binaries found:"
-  for bin in "${FOUND_HEADROOM[@]}"; do
-    local ver
-    ver="$("$bin" --version 2>/dev/null | awk '{print $NF}' || echo unknown)"
-    warn "  - $bin (version: $ver)"
+  typeset -aU FOUND
+  FOUND=()
+  for c in "${(@s.:.)${AHI_SEARCH_DIRS:-${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin}}"; do
+    [[ -x "$c/headroom" ]] && FOUND+=("$c/headroom")
+  done
+  c="$(whence -p headroom || true)"
+  [[ -n "$c" && -z "${AHI_SEARCH_DIRS:-}" ]] && FOUND+=("$c")
+  HEADROOM_BIN=""
+  BEST=""
+  for c in "${FOUND[@]}"; do
+    v="$(headroom_version "$c")"
+    (( ${#FOUND} > 1 )) && info "Found headroom: $c (version: $v)"
+    [[ "$v" == <->.<->.<-> ]] || v="0.0.0"
+    if [[ -z "$BEST" || "$(print -rl -- "$v" "$BEST" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" != "$BEST" ]]; then
+      BEST="$v"
+      HEADROOM_BIN="$c"
+    fi
   done
 fi
 
-if (( ${#FOUND_HEADROOM[@]} >= 1 )); then
-  # Pick the highest semver binary if multiple exist
-  HEADROOM_BIN="$("$PYTHON_BIN" - "${FOUND_HEADROOM[@]}" <<'PY'
-import subprocess, sys, re
-best_bin = sys.argv[1]
-best_ver = (-1,)
-for b in sys.argv[1:]:
-    try:
-        out = subprocess.check_output([b, "--version"], text=True, stderr=subprocess.STDOUT).strip()
-        m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
-        ver = tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
-    except Exception:
-        ver = (0, 0, 0)
-    if ver > best_ver:
-        best_ver = ver
-        best_bin = b
-print(best_bin)
-PY
-)"
-  HEADROOM_VER="$("$HEADROOM_BIN" --version 2>/dev/null | awk '{print $NF}' || echo unknown)"
-  info "Selected Headroom CLI: $HEADROOM_BIN (version: $HEADROOM_VER)"
+if [[ -z "$HEADROOM_BIN" ]]; then
+  warn "Headroom CLI not found."
+  UV_BIN="$(whence -p uv || true)"
+  for c in "${HOME}/.local/bin/uv" /opt/homebrew/bin/uv /usr/local/bin/uv; do
+    [[ -z "$UV_BIN" && -x "$c" ]] && UV_BIN="$c"
+  done
+  [[ -n "$UV_BIN" ]] ||
+    die "uv is needed to install the Headroom CLI. Install uv (https://docs.astral.sh/uv/getting-started/installation/) and run this again."
+  confirm "Install ${HEADROOM_PACKAGE} with uv (about 700 MB)?" || die "The Headroom CLI is required."
+  if (( DRY_RUN )); then
+    info "Would run: uv tool install --python 3.13 '${HEADROOM_PACKAGE}'"
+    HEADROOM_BIN="${HOME}/.local/bin/headroom"
+    HEADROOM_VER="not installed"
+  else
+    "$UV_BIN" tool install --python 3.13 "$HEADROOM_PACKAGE" || die "uv could not install ${HEADROOM_PACKAGE}. See its output above."
+    CLI_INSTALLED=1
+    HEADROOM_BIN="$("$UV_BIN" tool dir --bin)/headroom"
+    [[ -x "$HEADROOM_BIN" ]] || die "uv finished but $HEADROOM_BIN does not exist."
+    HEADROOM_VER="$(headroom_version "$HEADROOM_BIN")"
+  fi
 else
-  warn "Headroom CLI not found on this machine."
-  if confirm "Install headroom-ai CLI now (via uv or brew)?"; then
-    if (( DRY_RUN )); then
-      info "[DRY-RUN] Would install headroom-ai CLI"
-      HEADROOM_BIN="${HOME}/.local/bin/headroom"
-    elif command -v uv >/dev/null 2>&1; then
-      uv tool install headroom-ai
-      HEADROOM_BIN="${HOME}/.local/bin/headroom"
-    elif [[ -n "$BREW_BIN" ]]; then
-      "$BREW_BIN" install headroom-ai || {
-        error "Homebrew install failed. Install uv (https://docs.astral.sh/uv/) and run: uv tool install headroom-ai"
-        exit 1
+  HEADROOM_VER="$(headroom_version "$HEADROOM_BIN")"
+fi
+info "Headroom CLI: $HEADROOM_BIN (version: $HEADROOM_VER)"
+
+if (( ! DRY_RUN )); then
+  config check-mcp "$HEADROOM_BIN" ||
+    die "This Headroom CLI cannot serve MCP. If it was installed with uv, run: uv tool install --force --python 3.13 '${HEADROOM_PACKAGE}'"
+  make_dir "$BACKUP_DIR"
+  chmod 700 "$STATE_DIR" "$BACKUP_DIR"
+  protect "$STATE_FILE"
+fi
+
+# --- 4. Proxy -------------------------------------------------------------
+if [[ "$PROXY_STATE" == healthy ]]; then
+  info "Using the Headroom proxy already running at ${PROXY_URL} (version: ${PROXY_VER}). It is not modified."
+  if [[ "$HEADROOM_VER" != "$PROXY_VER" && "$PROXY_VER" != unknown && "$HEADROOM_VER" == <->.* ]]; then
+    if is_tested_pair "$HEADROOM_VER" "$PROXY_VER"; then
+      warn "Versions differ: CLI/MCP=${HEADROOM_VER}, proxy=${PROXY_VER}. This pair passed our compatibility test."
+    else
+      warn "Versions differ: CLI/MCP=${HEADROOM_VER}, proxy=${PROXY_VER}. This pair is untested."
+    fi
+  fi
+elif confirm "Create and start LaunchAgent ${PLIST_LABEL} (Headroom proxy on port ${PROXY_PORT})?"; then
+  if (( DRY_RUN )); then
+    info "Would create $PLIST_PATH and start it with launchctl"
+  else
+    make_dir "$AGENTS_DIR"
+    make_dir "$LOG_DIR"
+    protect "$PLIST_PATH"
+    if agent_loaded; then
+      AGENT_WAS_LOADED=1
+      AGENT_TOUCHED=1
+      launchctl bootout "${LAUNCHD_DOMAIN}/${PLIST_LABEL}" || die "Could not stop the existing ${PLIST_LABEL} agent."
+    fi
+    config plist-write "$PLIST_PATH" "$PLIST_LABEL" "$HEADROOM_BIN" "$PROXY_PORT" "$LOG_DIR"
+    AGENT_TOUCHED=1
+    launchctl bootstrap "$LAUNCHD_DOMAIN" "$PLIST_PATH" ||
+      die "launchctl could not start ${PLIST_LABEL}. A logged-in desktop session is required (not plain SSH)."
+    info "Waiting up to ${START_TIMEOUT}s for the proxy (the first start can take about 20s)..."
+    DEADLINE=$(( SECONDS + START_TIMEOUT ))
+    while probe_proxy 5; [[ "$PROXY_STATE" != healthy ]]; do
+      (( SECONDS < DEADLINE )) || {
+        tail -5 "${LOG_DIR}/headroom-proxy.err.log" >&2 2>/dev/null || true
+        die "The proxy did not become healthy within ${START_TIMEOUT}s. Log: ${LOG_DIR}/headroom-proxy.err.log"
       }
-      HEADROOM_BIN="$(command -v headroom)"
-    else
-      error "Neither uv nor Homebrew is available to install headroom-ai."
-      exit 1
-    fi
-    HEADROOM_VER="$("$HEADROOM_BIN" --version 2>/dev/null | awk '{print $NF}' || echo unknown)"
-    info "Installed Headroom CLI: $HEADROOM_BIN (version: $HEADROOM_VER)"
-  else
-    error "Headroom CLI is required. Aborting."
-    exit 1
-  fi
-fi
-
-# 4. Headroom Proxy health check & reliable startup
-check_proxy_health() {
-  curl -sf --max-time 2 "${PROXY_URL}/health" 2>/dev/null || true
-}
-
-HEALTH_JSON="$(check_proxy_health)"
-if [[ -n "$HEALTH_JSON" ]]; then
-  PROXY_VER="$("$PYTHON_BIN" -c 'import json,sys; print(json.loads(sys.argv[1]).get("version","unknown"))' "$HEALTH_JSON" 2>/dev/null || echo unknown)"
-  info "Headroom Proxy is already healthy at ${PROXY_URL} (version: ${PROXY_VER})."
-  if [[ "$HEADROOM_VER" != "unknown" && "$PROXY_VER" != "unknown" && "$HEADROOM_VER" != "$PROXY_VER" ]]; then
-    warn "Version difference detected: CLI/MCP=${HEADROOM_VER}, running Proxy=${PROXY_VER}."
-    warn "Keep your LaunchAgent/proxy binary aligned if you want matching versions."
+      sleep 1
+    done
+    info "Headroom proxy is healthy at ${PROXY_URL} (version: ${PROXY_VER})."
   fi
 else
-  warn "Headroom Proxy is not responding at ${PROXY_URL}."
-  if confirm "Create and start LaunchAgent (${PLIST_LABEL}) for Headroom Proxy on port ${PROXY_PORT}?"; then
-    if (( DRY_RUN )); then
-      info "[DRY-RUN] Would create $PLIST_PATH and load via launchctl"
-    else
-      mkdir -p "${HOME}/Library/LaunchAgents" "$LOG_DIR"
-      backup_file "$PLIST_PATH"
-      cat > "$PLIST_PATH" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>${PLIST_LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${HEADROOM_BIN}</string>
-    <string>proxy</string>
-    <string>--port</string>
-    <string>${PROXY_PORT}</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>ThrottleInterval</key>
-  <integer>10</integer>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key>
-    <string>${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-  </dict>
-  <key>StandardOutPath</key>
-  <string>${LOG_DIR}/headroom-proxy.log</string>
-  <key>StandardErrorPath</key>
-  <string>${LOG_DIR}/headroom-proxy.err.log</string>
-</dict>
-</plist>
-EOF
-      launchctl bootout "gui/$(id -u)/${PLIST_LABEL}" 2>/dev/null || true
-      launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH"
-      info "Waiting for Headroom Proxy health check..."
-      local ok=0
-      for _ in {1..15}; do
-        HEALTH_JSON="$(check_proxy_health)"
-        if [[ -n "$HEALTH_JSON" ]]; then
-          ok=1
-          break
-        fi
-        sleep 1
-      done
-      if (( ! ok )); then
-        error "Headroom Proxy failed to become healthy at ${PROXY_URL}/health. Check ${LOG_DIR}/headroom-proxy.err.log"
-        exit 1
-      fi
-      info "Headroom Proxy is healthy at ${PROXY_URL}."
-    fi
-  else
-    warn "Skipped Proxy startup. Ensure Headroom Proxy is running at ${PROXY_URL} before using MCP."
-  fi
+  SKIPPED+=("proxy")
+  warn "Skipped the proxy. MCP needs a Headroom proxy at ${PROXY_URL}."
 fi
 
-# 5. Safely configure Antigravity mcp_config.json (idempotent, preserves existing servers)
-mkdir -p "$GEMINI_CFG_DIR"
-MCP_NEEDS_UPDATE="$("$PYTHON_BIN" - "$MCP_CONFIG" "$HEADROOM_BIN" "$PROXY_URL" <<'PY'
-import json, os, sys
-cfg_path, hr_bin, proxy_url = sys.argv[1:4]
-desired = {"command": hr_bin, "args": ["mcp", "serve", "--proxy-url", proxy_url]}
-if not os.path.exists(cfg_path):
-    print("yes")
-    sys.exit(0)
-with open(cfg_path, "r", encoding="utf-8") as f:
-    data = json.load(f)
-current = data.get("mcpServers", {}).get("headroom")
-print("no" if current == desired else "yes")
-PY
-)"
-
-if [[ "$MCP_NEEDS_UPDATE" == "no" ]]; then
-  info "Antigravity mcp_config.json already has identical headroom MCP entry (idempotent skip)."
+# --- 5. Antigravity MCP config --------------------------------------------
+MCP_PLAN="$(config mcp-plan "$MCP_CONFIG" "$HEADROOM_BIN" "$PROXY_URL")" || exit 1
+if [[ "$MCP_PLAN" == same ]]; then
+  info "$MCP_CONFIG already has this headroom entry. Nothing to do."
+elif [[ "$MCP_PLAN" == foreign ]] && (( ! REPLACE_EXISTING )); then
+  warn "$MCP_CONFIG already has a different 'headroom' entry. Keeping yours. Use --replace-existing to replace it."
+elif confirm "Register the Headroom MCP server in ${MCP_CONFIG} (other servers are kept)?"; then
+  if (( DRY_RUN )); then
+    info "Would set mcpServers.headroom in $MCP_CONFIG"
+  else
+    make_dir "$GEMINI_CFG_DIR"
+    protect "$MCP_CONFIG"
+    config mcp-apply "$MCP_CONFIG" "$HEADROOM_BIN" "$PROXY_URL" "$BACKUP" || exit 1
+    info "Updated $MCP_CONFIG"
+  fi
 else
-  if confirm "Update ${MCP_CONFIG} to register Headroom MCP (preserving all existing MCP servers)?"; then
-    backup_file "$MCP_CONFIG"
-    if (( DRY_RUN )); then
-      info "[DRY-RUN] Would upsert mcpServers.headroom in $MCP_CONFIG"
-    else
-      "$PYTHON_BIN" - "$MCP_CONFIG" "$HEADROOM_BIN" "$PROXY_URL" <<'PY'
-import json, os, sys
-cfg_path, hr_bin, proxy_url = sys.argv[1:4]
-data = {}
-if os.path.exists(cfg_path):
-    with open(cfg_path, "r", encoding="utf-8") as f:
-        content = f.read().strip()
-        if content:
-            data = json.loads(content)
-if not isinstance(data.get("mcpServers"), dict):
-    data["mcpServers"] = {}
-data["mcpServers"]["headroom"] = {
-    "command": hr_bin,
-    "args": ["mcp", "serve", "--proxy-url", proxy_url],
-}
-with open(cfg_path, "w", encoding="utf-8") as f:
-    json.dump(data, f, indent=2)
-    f.write("\n")
-PY
-      info "Updated $MCP_CONFIG (existing mcpServers preserved)."
-    fi
-  else
-    warn "Skipped mcp_config.json update."
-  fi
+  SKIPPED+=("MCP config")
 fi
 
-# 6. Safely append Headroom instructions to ~/.gemini/GEMINI.md (idempotent, preserves existing content)
-if [[ ! -f "$TEMPLATE_GEMINI" ]]; then
-  error "Template not found: $TEMPLATE_GEMINI"
-  exit 1
-fi
-
-GEMINI_STATUS="$("$PYTHON_BIN" - "$GEMINI_MD" "$TEMPLATE_GEMINI" <<'PY'
-import os, sys
-gemini_md, tmpl = sys.argv[1:3]
-with open(tmpl, "rb") as f:
-    tmpl_bytes = f.read()
-if not os.path.exists(gemini_md):
-    print("create")
-    sys.exit(0)
-with open(gemini_md, "rb") as f:
-    cur_bytes = f.read()
-if b"## Headroom MCP Kullan\xc4\xb1m Kural\xc4\xb1" in cur_bytes:
-    print("present")
-elif len(cur_bytes) + len(tmpl_bytes) + 2 > 24000:
-    print("over_limit")
-else:
-    print("append")
-PY
-)"
-
+# --- 6. Global instructions -----------------------------------------------
 case "$GEMINI_STATUS" in
-  present)
-    info "${GEMINI_MD} already contains '## Headroom MCP Kullanım Kuralı' (idempotent skip)."
-    ;;
+  present) info "$GEMINI_MD already has the Headroom section. Nothing to do." ;;
   over_limit)
-    warn "${GEMINI_MD} would exceed the 24,000-byte Antigravity per-file rule limit if appended."
-    warn "Consider placing rules in ${GEMINI_CFG_DIR}/rules/headroom.md instead."
-    ;;
-  create|append)
-    if confirm "Append Headroom global instructions to ${GEMINI_MD} (preserving all existing content)?"; then
-      backup_file "$GEMINI_MD"
+    SKIPPED+=("GEMINI.md rules")
+    warn "$GEMINI_MD would exceed Antigravity's 24,000-byte limit. Shorten it and run this again." ;;
+  *)
+    if confirm "Append the Headroom section to ${GEMINI_MD} (existing content is kept)?"; then
       if (( DRY_RUN )); then
-        info "[DRY-RUN] Would ${GEMINI_STATUS} Headroom rules in $GEMINI_MD"
+        info "Would append the Headroom section to $GEMINI_MD"
       else
-        mkdir -p "$GEMINI_DIR"
-        "$PYTHON_BIN" - "$GEMINI_MD" "$TEMPLATE_GEMINI" <<'PY'
-import os, sys
-gemini_md, tmpl = sys.argv[1:3]
-with open(tmpl, "r", encoding="utf-8") as f:
-    tmpl_text = f.read().rstrip() + "\n"
-existing = ""
-if os.path.exists(gemini_md):
-    with open(gemini_md, "r", encoding="utf-8") as f:
-        existing = f.read()
-with open(gemini_md, "w", encoding="utf-8") as f:
-    if existing:
-        f.write(existing.rstrip("\n") + "\n\n" + tmpl_text)
-    else:
-        f.write(tmpl_text)
-PY
-        info "Updated $GEMINI_MD (existing instructions preserved)."
+        make_dir "$GEMINI_DIR"
+        protect "$GEMINI_MD"
+        config gemini-apply "$GEMINI_MD" "$TEMPLATE_GEMINI" || exit 1
+        info "Updated $GEMINI_MD"
       fi
     else
-      warn "Skipped GEMINI.md update."
-    fi
-    ;;
+      SKIPPED+=("GEMINI.md rules")
+    fi ;;
 esac
 
-# 7. Run doctor.sh verification
-if (( ! DRY_RUN && ! SKIP_DOCTOR )); then
-  info "Running post-install verification (doctor.sh)..."
-  HEADROOM_BIN="$HEADROOM_BIN" HEADROOM_PROXY_URL="$PROXY_URL" "$SCRIPT_DIR/doctor.sh"
+if (( DRY_RUN )); then
+  info "Dry run finished. Nothing was installed or changed."
+  exit 0
 fi
 
-info "Installation complete."
+finish() {
+  FINISHED=1
+  local b="${UNDO_BACKUP[$STATE_FILE]:-}"
+  [[ -z "$b" ]] || rm -f "$b"
+}
+
+# --- 7. Verify ------------------------------------------------------------
+if (( ${#SKIPPED} )); then
+  finish
+  warn "Installation is INCOMPLETE. Skipped: ${(j:, :)SKIPPED}. Run ./install.sh again to finish."
+  exit 3
+fi
+if (( SKIP_DOCTOR )); then
+  finish
+  info "Installed, but NOT verified (--skip-doctor). Run ./doctor.sh to check."
+  exit 0
+fi
+info "Verifying with doctor.sh..."
+( unset HEADROOM_BIN; HEADROOM_PROXY_URL="$PROXY_URL" "$SCRIPT_DIR/doctor.sh" ) || die "Verification failed. See the [FAIL] lines above."
+finish
+info "Installation complete. Restart Antigravity to load the MCP server."
