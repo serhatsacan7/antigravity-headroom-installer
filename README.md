@@ -98,7 +98,7 @@ tests/integration.sh ~/.local/bin/headroom   # real launchd and real headroom, s
 
 ### Results for v1.0.0 (23 December 2026)
 
-[Clean-Mac run](https://github.com/serhatsacan7/antigravity-headroom-installer/actions/runs/51184298111) on fresh GitHub-hosted machines without uv, Headroom or `~/.gemini`:
+[Clean-Mac run](https://github.com/serhatsacan7/antigravity-headroom-installer/actions/runs/51188061805) on fresh GitHub-hosted machines without uv, Headroom or `~/.gemini`:
 
 | Scenario | macOS 15.8 Intel | macOS 15.8 Apple silicon | macOS 26.7 Apple silicon |
 |---|---|---|---|
