@@ -56,3 +56,14 @@ agent_pid() {
 }
 
 agent_loaded() { launchctl print "${LAUNCHD_DOMAIN}/${PLIST_LABEL}" >/dev/null 2>&1; }
+
+# launchctl bootout returns before the job has exited, and bootstrap fails until it has. Wait for it.
+stop_agent() {
+  agent_loaded || return 0
+  launchctl bootout "${LAUNCHD_DOMAIN}/${PLIST_LABEL}" || true
+  local deadline=$(( SECONDS + 30 ))
+  while agent_loaded; do
+    (( SECONDS < deadline )) || return 1
+    sleep 0.3
+  done
+}

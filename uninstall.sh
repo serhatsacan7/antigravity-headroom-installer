@@ -90,7 +90,7 @@ if [[ -f "$PLIST_PATH" ]]; then
   else
     backup "$PLIST_PATH"
     if agent_loaded; then
-      launchctl bootout "${LAUNCHD_DOMAIN}/${PLIST_LABEL}" || { error "Could not stop ${PLIST_LABEL}. $PLIST_PATH was kept."; exit 1; }
+      stop_agent || { error "Could not stop ${PLIST_LABEL}. $PLIST_PATH was kept."; exit 1; }
     fi
     rm -f "$PLIST_PATH"
     info "Removed LaunchAgent $PLIST_PATH"

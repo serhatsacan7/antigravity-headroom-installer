@@ -103,7 +103,9 @@ on_exit() {
   if (( ${#UNDO_FILES} || AGENT_TOUCHED || ${#CREATED_DIRS} )); then
     error "Installation failed. Rolling back..."
     local f b failed=0
-    (( AGENT_TOUCHED )) && launchctl bootout "${LAUNCHD_DOMAIN}/${PLIST_LABEL}" 2>/dev/null
+    if (( AGENT_TOUCHED )); then
+      stop_agent || { failed=1; error "Could not stop ${PLIST_LABEL}."; }
+    fi
     for f in "${(@Oa)UNDO_FILES}"; do
       b="${UNDO_BACKUP[$f]}"
       if [[ -n "$b" ]]; then
@@ -263,7 +265,7 @@ elif confirm "Create and start LaunchAgent ${PLIST_LABEL} (Headroom proxy on por
     if agent_loaded; then
       AGENT_WAS_LOADED=1
       AGENT_TOUCHED=1
-      launchctl bootout "${LAUNCHD_DOMAIN}/${PLIST_LABEL}" || die "Could not stop the existing ${PLIST_LABEL} agent."
+      stop_agent || die "Could not stop the existing ${PLIST_LABEL} agent."
     fi
     config plist-write "$PLIST_PATH" "$PLIST_LABEL" "$HEADROOM_BIN" "$PROXY_PORT" "$LOG_DIR"
     AGENT_TOUCHED=1

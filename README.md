@@ -102,7 +102,7 @@ tests/integration.sh ~/.local/bin/headroom   # real launchd and real headroom, s
 
 | Scenario | macOS 15.8 Intel | macOS 15.8 Apple silicon | macOS 26.7 Apple silicon |
 |---|---|---|---|
-| Test suite (50 tests) | Pass | Pass | Pass |
+| Test suite (51 tests) | Pass | Pass | Pass |
 | `--dry-run` creates no files | Pass | Pass | Pass |
 | Stops with instructions when uv is missing | Pass | Pass | Pass |
 | Clean install: uv, real Headroom 0.46.0, real launchd, `doctor.sh` | Pass | Pass | Pass |
@@ -111,7 +111,7 @@ tests/integration.sh ~/.local/bin/headroom   # real launchd and real headroom, s
 | Uninstall removes configs, agent and proxy | Pass | Pass | Pass |
 | Account without a desktop session: clear error, rolled back | Pass | Pass | Pass |
 
-On macOS 27.2 (Apple silicon, a Mac already in use): the test suite passed with 49 tests and 1 skipped (uv was installed), and `tests/integration.sh` passed.
+On macOS 27.2 (Apple silicon, a Mac already in use): the test suite passed with 50 tests and 1 skipped (uv was installed), and `tests/integration.sh` passed.
 
 ### Not tested
 

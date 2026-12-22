@@ -124,7 +124,7 @@ def clean_install_and_uninstall_leave_no_trace(b):
     eq(b.servers_json()["headroom"]["args"], ["mcp", "serve", "--proxy-url", f"http://127.0.0.1:{b.port}"])
     has(b.get(b.md), HEADING)
     rc, o = b.run("uninstall.sh", "--yes"); eq(rc, 0); has(o, "Uninstall complete.")
-    assert not b.exists("fake_agent.pid"), "agent still running"
+    assert not b.exists("fake_agent.pid") and not b.exists("fake_agent.stopping"), "agent still loaded"
     left = {k for k in b.content() if k not in before and os.path.isfile(b.path(k))}
     left = {k for k in left if "/backups/" not in k and not k.startswith("Library/Logs/") and k != "launchctl.log"}
     eq(left, set())
@@ -234,8 +234,9 @@ def bad_arguments(b):
 
 @test
 def no_headroom_and_no_uv(b):
-    before = b.snapshot(); rc, o = b.run("install.sh", "--yes"); 
+    # Check first: with a system-wide uv the installer would really download Headroom.
     if os.path.exists("/opt/homebrew/bin/uv") or os.path.exists("/usr/local/bin/uv"): return "skip: uv is installed system-wide"
+    before = b.snapshot(); rc, o = b.run("install.sh", "--yes")
     eq(rc, 1); has(o, "docs.astral.sh/uv"); eq(b.snapshot(), before)
 no_headroom_and_no_uv.headroom = False
 
@@ -302,6 +303,11 @@ def failed_reinstall_restores_the_working_agent(b):
     b.put("FAKE_PROXY_BROKEN"); rc, o = b.run("install.sh", "--yes", HEADROOM_START_TIMEOUT="3"); eq(rc, 1); has(o, "Rollback complete")
     eq((b.get(b.plist), b.get(b.cfg)), (plist, cfg)); eq(b.get("Library/Application Support/antigravity-headroom-installer/state.json"), state)
     assert b.exists("fake_agent.pid"), "old agent was not loaded again"
+
+@test
+def reinstall_replaces_an_agent_that_stopped_answering(b):
+    eq(b.run("install.sh", "--yes")[0], 0); os.kill(int(b.get("fake_agent.pid")), signal.SIGKILL); time.sleep(.5)
+    rc, o = b.run("install.sh", "--yes"); eq(rc, 0); has(o, "FAIL=0", "owns port")
 
 # --- uninstall -------------------------------------------------------------
 @test
