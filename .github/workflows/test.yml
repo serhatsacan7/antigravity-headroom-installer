@@ -57,8 +57,8 @@ jobs:
           ./uninstall.sh --yes
           test ! -e ~/.gemini/GEMINI.md; test ! -e ~/.gemini/config/mcp_config.json
           test ! -e ~/Library/LaunchAgents/com.antigravity.headroom-proxy.plist
-          ! launchctl print gui/$(id -u)/com.antigravity.headroom-proxy 2>/dev/null
-          sleep 3; ! curl -s -m 3 http://127.0.0.1:8787/health
+          if launchctl print gui/$(id -u)/com.antigravity.headroom-proxy 2>/dev/null; then exit 1; fi
+          sleep 3; if curl -s -m 3 http://127.0.0.1:8787/health; then exit 1; fi
       - name: Second user without a desktop session is rolled back
         run: |
           cd /Users/Shared/ahi

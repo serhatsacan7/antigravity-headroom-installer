@@ -24,6 +24,6 @@ print "=== install";   ./install.sh --yes
 print "=== reinstall"; ./install.sh --yes
 print "=== uninstall"; ./uninstall.sh --yes
 diff -r "$T/before" "$T/.gemini"
-! launchctl print "gui/$(id -u)/$AHI_LABEL" >/dev/null 2>&1
+if launchctl print "gui/$(id -u)/$AHI_LABEL" >/dev/null 2>&1; then print "[FAIL] agent still loaded"; exit 1; fi
 [[ -z "$(/usr/sbin/lsof -nP -tiTCP:$HEADROOM_PROXY_PORT -sTCP:LISTEN)" ]]
 print "[PASS] integration: install, reinstall, uninstall; configs identical, agent and port gone"

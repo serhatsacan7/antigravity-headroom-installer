@@ -96,4 +96,27 @@ python3 tests/run_tests.py               # throwaway HOME folders, fake launchct
 tests/integration.sh ~/.local/bin/headroom   # real launchd and real headroom, separate label and port
 ```
 
-<!-- RESULTS -->
+### Results for v1.0.0 (23 December 2026)
+
+[Clean-Mac run](https://github.com/serhatsacan7/antigravity-headroom-installer/actions/runs/51184298111) on fresh GitHub-hosted machines without uv, Headroom or `~/.gemini`:
+
+| Scenario | macOS 15.8 Intel | macOS 15.8 Apple silicon | macOS 26.7 Apple silicon |
+|---|---|---|---|
+| Test suite (50 tests) | Pass | Pass | Pass |
+| `--dry-run` creates no files | Pass | Pass | Pass |
+| Stops with instructions when uv is missing | Pass | Pass | Pass |
+| Clean install: uv, real Headroom 0.46.0, real launchd, `doctor.sh` | Pass | Pass | Pass |
+| Second install leaves the configs identical | Pass | Pass | Pass |
+| Second macOS account, sharing the running proxy | Pass | Pass | Pass |
+| Uninstall removes configs, agent and proxy | Pass | Pass | Pass |
+| Account without a desktop session: clear error, rolled back | Pass | Pass | Pass |
+
+On macOS 27.2 (Apple silicon, a Mac already in use): the test suite passed with 49 tests and 1 skipped (uv was installed), and `tests/integration.sh` passed.
+
+### Not tested
+
+- The Antigravity app itself loading the MCP server. `doctor.sh` talks to the server directly, over the same stdio protocol.
+- A second account with its own desktop session, and two accounts that each want their own proxy. They need different values of `HEADROOM_PROXY_PORT`.
+- The LaunchAgent after a logout or restart.
+- macOS 14 and older, and a Mac without the Command Line Tools.
+- Headroom versions other than those listed above.
