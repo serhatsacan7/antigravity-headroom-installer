@@ -1,16 +1,23 @@
 # Headroom for Antigravity
 
+**English** | [Türkçe](README.tr.md)
+
 [![Release](https://img.shields.io/github/v/release/serhatsacan7/headroom-for-antigravity)](https://github.com/serhatsacan7/headroom-for-antigravity/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![macOS](https://img.shields.io/badge/macOS-15%20%7C%2026%20%7C%2027-lightgrey)
 
-**Headroom for Antigravity is a macOS installer that adds the [Headroom](https://github.com/headroomlabs-ai/headroom) MCP server to Google Antigravity.** The Antigravity agent can then compress large JSON, logs and tool output before keeping them in its context, and get the original back when needed. The installer also sets up the local Headroom proxy, checks that everything works, and can undo its changes.
+**A complete Headroom setup, configuration, verification, and cleanup workflow for Google Antigravity.**
 
-- **Three MCP tools for the agent:** `headroom_compress`, `headroom_retrieve` and `headroom_stats`
-- **Safe to try:** `--dry-run`, rollback on failure, and an uninstaller that removes only what was added
-- **Verified, not assumed:** `doctor.sh` compresses a sample, retrieves it and compares SHA-256 hashes
+Headroom for Antigravity is a macOS installer that connects Google Antigravity to [Headroom](https://github.com/headroomlabs-ai/headroom), a local context-compression proxy and MCP server. The Antigravity agent gets tools to compress large JSON, logs and command output, and to retrieve the original later.
 
-In that check, a 30-row JSON sample shrinks from 1,359 to 446 tokens (67% fewer, Headroom 0.46.0). Repetitive data compresses well; prose and source code much less. Headroom publishes [its own benchmarks](https://docs.headroomlabs.ai/docs/benchmarks).
+| Step | What you get |
+|---|---|
+| **Setup** | Headroom CLI and a local proxy that starts at login; an existing proxy is reused |
+| **Configuration** | MCP server entry, plus clear rules for when the agent should and should not compress |
+| **Verification** | `doctor.sh` compresses a sample, retrieves it and compares SHA-256 hashes |
+| **Cleanup** | Rollback on failure, and an uninstaller that removes only what was added |
+
+**What it does not do:** it does not compress your Antigravity traffic automatically, and it does not route model requests through the proxy. The agent calls the tools on demand. See [When does compression help?](#when-does-compression-help)
 
 This is an independent project. It is not affiliated with Google or Headroom Labs.
 
@@ -37,6 +44,7 @@ Run it as your normal user, without `sudo`. Each macOS account needs its own ins
 |---|---|
 | `--dry-run` | Show the plan only |
 | `-y`, `--yes` | Answer yes to every question |
+| `--language en\|tr` | Language of the rules added to `GEMINI.md`. Default: `en` |
 | `--replace-existing` | Replace a `headroom` MCP entry that this installer did not create |
 | `--skip-doctor` | Skip the final verification |
 
@@ -53,7 +61,7 @@ Exit codes of `install.sh`: `0` installed, `1` failed and rolled back, `2` bad o
 | Item | Change |
 |---|---|
 | `~/.gemini/config/mcp_config.json` | Adds `mcpServers.headroom`. Other servers and settings are kept. |
-| `~/.gemini/GEMINI.md` | Appends the section in [`templates/GEMINI.md`](templates/GEMINI.md) (written in Turkish; edit it before installing if you prefer another language). |
+| `~/.gemini/GEMINI.md` | Appends the agent rules: [English](templates/GEMINI.md) by default, [Turkish](templates/GEMINI.tr.md) with `--language tr`. |
 | `~/Library/LaunchAgents/com.antigravity.headroom-proxy.plist` | Created **only if** nothing is listening on the port and no other LaunchAgent runs a Headroom proxy there. |
 | `~/Library/Application Support/antigravity-headroom-installer/` | Record of the changes, and backups. |
 | Headroom CLI | Installed with uv only if missing: `headroom-ai[proxy,mcp]==0.46.0` |
@@ -62,6 +70,21 @@ Exit codes of `install.sh`: `0` installed, `1` failed and rolled back, `2` bad o
 - **Existing `headroom` MCP entry:** kept, unless you pass `--replace-existing`.
 - **Running it again:** changes nothing if everything is already in place.
 - **Failure or Ctrl-C:** files and the LaunchAgent go back to their previous state. A CLI that uv just installed is kept, and the installer says so.
+
+## Upgrade from v1.0.x
+
+```zsh
+git pull
+./install.sh
+```
+
+v1.0.x installed the rules in Turkish. Running the installer again **keeps them**. To switch to English:
+
+```zsh
+./install.sh --language en
+```
+
+It asks first and replaces only the section it added. If you edited that section, it is left alone and the installer tells you.
 
 ## Uninstall
 
@@ -72,7 +95,7 @@ Exit codes of `install.sh`: `0` installed, `1` failed and rolled back, `2` bad o
 
 It removes only what the installer recorded. Config files you have not touched since installation are restored byte for byte. Entries you edited, or that the installer did not add, are kept and reported. The Headroom CLI, `~/.headroom` data, logs in `~/Library/Logs/headroom-proxy*.log` and the backups stay.
 
-If you installed a copy from before v1.0.0, there is no record of its changes: the LaunchAgent is still removed, but delete the `headroom` MCP entry and the `## Headroom MCP Kullanım Kuralı` section by hand.
+If you installed a copy from before v1.0.0, there is no record of its changes: the LaunchAgent is still removed, but delete the `headroom` MCP entry and the `## Headroom MCP Kullanım Kuralı` section of `GEMINI.md` by hand.
 
 ## Version compatibility
 
@@ -97,7 +120,7 @@ Headroom has its own command for the MCP entry: `headroom mcp install --agent an
 | Registers the MCP server and keeps other servers | Yes | Yes |
 | Installs the Headroom CLI if missing | No | Yes, with uv |
 | Starts the proxy and keeps it running after login | No (`headroom install apply` is separate) | Yes, with a LaunchAgent, if none is running |
-| Tells the agent when to use the tools (`GEMINI.md`) | No | Yes |
+| Tells the agent when to use the tools, and when not to (`GEMINI.md`) | No | Yes, in English or Turkish |
 | Tests a compress/retrieve round trip | No | Yes |
 | Platforms | Those Headroom supports | macOS only |
 
@@ -107,11 +130,17 @@ Compared with Headroom 0.46.0 on 23 December 2026.
 
 ### Does this compress everything Antigravity sends to the model?
 
-No. The Antigravity IDE does not let you route its built-in models through a proxy, so nothing is compressed automatically. The agent calls the Headroom tools when it handles large content, guided by the section added to `GEMINI.md`. Savings depend on how often it does that.
+No. The Antigravity IDE does not let you route its built-in models through a proxy, so nothing is compressed automatically. The agent calls the Headroom tools on demand, guided by the rules added to `GEMINI.md`.
+
+### When does compression help?
+
+When large, repetitive content is replaced by its compressed version from then on: a handoff, a notes file or later steps of a long task. In our check, a 30-row JSON sample shrinks from 1,359 to 446 tokens (67% fewer, Headroom 0.46.0). Prose and source code usually shrink little or not at all.
+
+It does not help for content you need once. `headroom_compress` takes the full content as an argument, which itself costs tokens, and it cannot remove text that is already in the conversation. The token counts it reports describe that content, not your bill. Filtering or limiting output at the source is often the better first step, and the installed rules say so.
 
 ### Is compression lossless?
 
-The compressed text can leave details out, but Headroom keeps the original locally and `headroom_retrieve` returns it by hash. Stored originals expire after a time limit, so retrieve what you need during the session.
+The compressed text can leave lines and values out, but Headroom keeps the original locally and `headroom_retrieve` returns it by hash. Originals expire, after about an hour by default, so read the source again if retrieval fails.
 
 ### Does my data leave my Mac?
 
@@ -136,6 +165,7 @@ This installer configures Antigravity only. Headroom supports other agents direc
 | `LaunchAgent … cannot start: port … belongs to another process` | Two proxies compete for the port. Run `./uninstall.sh`, or remove the agent you do not want. |
 | `Another LaunchAgent already runs a Headroom proxy` | Your own agent exists but is not answering. Restart it with the printed command. |
 | `This Headroom CLI cannot serve MCP` | Headroom was installed without the `mcp` extra. Run the printed command. |
+| `GEMINI.md should have the … rules` | The rules section was removed or replaced after installation. Run `./install.sh` again. |
 | `The proxy did not become healthy` | See `~/Library/Logs/headroom-proxy.err.log`. |
 
 ## Tests
@@ -145,27 +175,11 @@ python3 tests/run_tests.py               # throwaway HOME folders, fake launchct
 tests/integration.sh ~/.local/bin/headroom   # real launchd and real headroom, separate label and port
 ```
 
-### Results for v1.0.0 (23 December 2026)
-
-[Clean-Mac run](https://github.com/serhatsacan7/headroom-for-antigravity/actions/runs/51188061805) on fresh GitHub-hosted machines without uv, Headroom or `~/.gemini`:
-
-| Scenario | macOS 15.8 Intel | macOS 15.8 Apple silicon | macOS 26.7 Apple silicon |
-|---|---|---|---|
-| Test suite (51 tests) | Pass | Pass | Pass |
-| `--dry-run` creates no files | Pass | Pass | Pass |
-| Stops with instructions when uv is missing | Pass | Pass | Pass |
-| Clean install: uv, real Headroom 0.46.0, real launchd, `doctor.sh` | Pass | Pass | Pass |
-| Second install leaves the configs identical | Pass | Pass | Pass |
-| Second macOS account, sharing the running proxy | Pass | Pass | Pass |
-| Uninstall removes configs, agent and proxy | Pass | Pass | Pass |
-| Account without a desktop session: clear error, rolled back | Pass | Pass | Pass |
-
-On macOS 27.2 (Apple silicon, a Mac already in use): the test suite passed with 50 tests and 1 skipped (uv was installed), and `tests/integration.sh` passed.
-
-v1.0.1 adds the license and changes the version number; the installer logic is the same as in v1.0.0. The test suite and `tests/integration.sh` were run again for it on macOS 27.2 only.
+<!-- RESULTS -->
 
 ### Not tested
 
+- How closely the Antigravity agent follows the rules in `GEMINI.md`, and any resulting change in total token use.
 - The Antigravity app itself loading the MCP server. `doctor.sh` talks to the server directly, over the same stdio protocol.
 - A second account with its own desktop session, and two accounts that each want their own proxy. They need different values of `HEADROOM_PROXY_PORT`.
 - The LaunchAgent after a logout or restart.

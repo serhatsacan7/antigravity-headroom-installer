@@ -9,7 +9,11 @@ from concurrent.futures import ThreadPoolExecutor
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HERE = os.path.join(REPO, "tests")
 LABEL = "com.antigravity.headroom-proxy"
-HEADING = "## Headroom MCP Kullanım Kuralı"
+HEADING = "## Headroom MCP Usage Rules"
+HEADING_TR = "## Headroom MCP Kullanım Kuralı"
+STATE = "Library/Application Support/antigravity-headroom-installer/state.json"
+TEMPLATE = {k: open(os.path.join(REPO, "templates", f), encoding="utf-8").read().rstrip() + "\n"
+            for k, f in (("en", "GEMINI.md"), ("tr", "GEMINI.tr.md"))}
 TESTS = []
 
 
@@ -230,7 +234,7 @@ def closed_stdin_counts_as_no(b):
 def bad_arguments(b):
     eq(b.run("install.sh", "--nope")[0], 2); eq(b.run("uninstall.sh", "--nope")[0], 2)
     rc, o = b.run("install.sh", "--yes", HEADROOM_PROXY_PORT="abc"); eq(rc, 1); has(o, "must be a port number")
-    eq(b.run("install.sh", "--version")[1].strip(), "1.0.1")
+    eq(b.run("install.sh", "--version")[1].strip(), "1.1.0")
 
 @test
 def no_headroom_and_no_uv(b):
@@ -250,6 +254,75 @@ def missing_cli_is_installed_with_proxy_and_mcp_extras(b):
     rc, o = b.run("install.sh", "--yes"); eq(rc, 0); has(b.get("uv.log"), "tool install --python 3.13 headroom-ai[proxy,mcp]==0.46.0")
 missing_cli_is_installed_with_proxy_and_mcp_extras.headroom = False
 
+# --- language --------------------------------------------------------------
+def as_v1_0(b):
+    """Turn the state into what v1.0.x wrote: Turkish section, no language field."""
+    s = json.loads(b.get(STATE)); del s["gemini"]["language"]; b.put(STATE, json.dumps(s))
+
+@test
+def english_is_the_default(b):
+    b.serve(); eq(b.run("install.sh", "--yes")[0], 0); has(b.last, "complete English Headroom rules"); eq(b.get(b.md), TEMPLATE["en"])
+
+@test
+def turkish_install_and_uninstall(b):
+    b.serve(); b.put(b.md, "# Mine\n"); eq(b.run("install.sh", "--yes", "--language", "tr")[0], 0); has(b.last, "complete Turkish Headroom rules")
+    eq(b.get(b.md), "# Mine\n\n" + TEMPLATE["tr"]); eq(b.run("uninstall.sh", "--yes")[0], 0); eq(b.get(b.md), "# Mine\n")
+
+@test
+def turkish_reinstall_changes_nothing(b):
+    b.serve(); eq(b.run("install.sh", "--yes", "--language=tr")[0], 0); first = b.snapshot()
+    for args in ([], ["--language", "tr"]): eq(b.run("install.sh", "--yes", *args)[0], 0); eq(b.snapshot(), first)
+
+@test
+def upgrade_from_v1_0_keeps_turkish_rules(b):
+    b.serve(); b.put(b.md, "# Mine\n"); b.run("install.sh", "--yes", "--language", "tr"); as_v1_0(b); first = b.snapshot()
+    rc, o = b.run("install.sh", "--yes"); eq(rc, 0); has(o, "Keeping them", "--language en", "complete Turkish"); eq(b.snapshot(), first)
+    eq(b.run("uninstall.sh", "--yes")[0], 0); eq(b.get(b.md), "# Mine\n")
+
+@test
+def explicit_switch_replaces_only_our_section(b):
+    b.serve(); b.put(b.md, "# Mine\n"); b.run("install.sh", "--yes", "--language", "tr"); as_v1_0(b); b.put(b.md, b.get(b.md) + "\n# Later\n")
+    eq(b.run("install.sh", "--yes", "--language", "en")[0], 0); eq(b.get(b.md), "# Mine\n\n" + TEMPLATE["en"] + "\n# Later\n")
+    eq(b.run("install.sh", "--yes", "--language", "tr")[0], 0); eq(b.get(b.md), "# Mine\n\n" + TEMPLATE["tr"] + "\n# Later\n")
+    eq(b.run("uninstall.sh", "--yes")[0], 0); eq(b.get(b.md), "# Mine\n\n# Later\n")
+
+@test
+def switch_asks_first(b):
+    b.serve(); b.run("install.sh", "--yes", "--language", "tr"); before = b.get(b.md)
+    rc, o = b.run("install.sh", "--language", "en", stdin="n\n"); eq(rc, 3); has(o, "INCOMPLETE"); eq(b.get(b.md), before)
+
+@test
+def edited_or_unrecorded_rules_are_not_switched(b):
+    b.serve(); b.put(b.md, TEMPLATE["tr"]); rc, o = b.run("install.sh", "--yes", "--language", "en"); eq(rc, 3); has(o, "by hand"); eq(b.get(b.md), TEMPLATE["tr"])
+    b.put(b.md, "x\n"); b.run("install.sh", "--yes"); edited = b.get(b.md).replace("\n- ", "\n- EDITED ", 1); b.put(b.md, edited)
+    rc, o = b.run("install.sh", "--yes", "--language", "tr"); eq(rc, 3); eq(b.get(b.md), edited)
+
+@test
+def failed_switch_is_rolled_back(b):
+    b.serve(); b.run("install.sh", "--yes", "--language", "tr"); before = b.get(b.md), b.get(STATE); b.put("FAKE_MCP_BROKEN")
+    rc, o = b.run("install.sh", "--yes", "--language", "en"); eq(rc, 1); has(o, "Rollback complete"); eq((b.get(b.md), b.get(STATE)), before)
+
+@test
+def bad_language(b):
+    before = b.snapshot()
+    for a in (["--language", "de"], ["--language"], ["--language="]): rc, o = b.run("install.sh", *a); eq(rc, 2); has(o, "must be 'en' or 'tr'")
+    eq(b.snapshot(), before)
+
+@test
+def heading_mentioned_in_text_is_not_a_section(b):
+    b.serve(); b.put(b.md, f"See `{HEADING}` later.\n"); eq(b.run("install.sh", "--yes")[0], 0); has(b.get(b.md), TEMPLATE["en"])
+
+@test
+def doctor_checks_language_and_text(b):
+    b.serve(); b.run("install.sh", "--yes"); good = b.get(b.md)
+    for text, rc_want, want in ((TEMPLATE["tr"], 1, "should have the English"), ("nothing\n", 1, "no Headroom rules"), (good.replace("expire", "x"), 0, "text differs"),
+                                (good + TEMPLATE["tr"], 0, "both the English and the Turkish"), (good + "y" * 24000, 0, "exceeds"), (good, 0, "complete English")):
+        b.put(b.md, text); rc, o = b.run("doctor.sh"); eq(rc, rc_want); has(o, want)
+
+@test
+def templates_do_not_overpromise(b):
+    has(TEMPLATE["en"], HEADING, "Nothing is compressed automatically", "does not pass through Headroom", "### When not to call it", "headroom_retrieve", "Secrets"); has(TEMPLATE["tr"], HEADING_TR)
+
 # --- dry run ---------------------------------------------------------------
 def dry(b, script):
     read_log = lambda: b.get("launchctl.log") if b.exists("launchctl.log") else ""
@@ -267,6 +340,10 @@ dry_run_install_without_headroom.headroom = False
 @test
 def dry_run_install_with_configs(b):
     b.serve(); b.put(b.cfg, '{"mcpServers":{"o":{}}}'); b.put(b.md, "x"); dry(b, "install.sh")
+@test
+def dry_run_switch(b):
+    b.serve(); b.run("install.sh", "--yes", "--language", "tr"); before = b.snapshot()
+    rc, o = b.run("install.sh", "--dry-run", "--language", "en"); eq(rc, 0); has(o, "Would replace the Turkish"); eq(b.snapshot(), before)
 @test
 def dry_run_uninstall(b): eq(b.run("install.sh", "--yes")[0], 0); dry(b, "uninstall.sh")
 
@@ -322,7 +399,7 @@ def uninstall_keeps_text_added_after_install(b):
 
 @test
 def uninstall_keeps_edited_items(b):
-    b.serve(); b.run("install.sh", "--yes"); b.put(b.md, b.get(b.md).replace("\n1. ", "\n1. EDITED "))
+    b.serve(); b.run("install.sh", "--yes"); b.put(b.md, b.get(b.md).replace("\n- ", "\n- EDITED ", 1))
     d = json.loads(b.get(b.cfg)); d["mcpServers"]["headroom"]["env"] = {"A": "1"}; b.put(b.cfg, json.dumps(d))
     rc, o = b.run("uninstall.sh", "--yes"); eq(rc, 0); has(o, "edited after installation", "some items were kept"); has(b.get(b.md), "EDITED"); has(b.get(b.cfg), '"A"')
 

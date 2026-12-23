@@ -1,6 +1,6 @@
 # Shared by install.sh, doctor.sh and uninstall.sh.
 
-VERSION="1.0.1"
+VERSION="1.1.0"
 # Combinations covered by a real compress/retrieve round-trip. See README "Version compatibility".
 TESTED_CLI_VERSIONS=(0.46.0)
 TESTED_PROXY_VERSIONS=(0.30.0 0.46.0)

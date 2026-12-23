@@ -19,6 +19,8 @@ jobs:
         shell: zsh -e {0}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - name: Environment
         run: sw_vers; uname -m; python3 --version; whence -p uv headroom || echo "no uv, no headroom"; ls -d ~/.gemini 2>/dev/null || echo "no ~/.gemini"
       - name: Test suite
@@ -59,6 +61,15 @@ jobs:
           test ! -e ~/Library/LaunchAgents/com.antigravity.headroom-proxy.plist
           if launchctl print gui/$(id -u)/com.antigravity.headroom-proxy 2>/dev/null; then exit 1; fi
           sleep 3; if curl -s -m 3 http://127.0.0.1:8787/health; then exit 1; fi
+      - name: Turkish install, then clean uninstall
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          ./install.sh --yes --language tr
+          grep -qx '## Headroom MCP Kullanım Kuralı' ~/.gemini/GEMINI.md
+          ./uninstall.sh --yes
+          test ! -e ~/.gemini/GEMINI.md
+      - name: Upgrade from v1.0.1 and switch language
+        run: tests/integration.sh ~/.local/bin/headroom
       - name: Second user without a desktop session is rolled back
         run: |
           cd /Users/Shared/ahi

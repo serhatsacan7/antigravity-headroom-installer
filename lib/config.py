@@ -7,11 +7,13 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
 
-HEADING = "## Headroom MCP Kullanım Kuralı"
+HEADINGS = {"en": "## Headroom MCP Usage Rules", "tr": "## Headroom MCP Kullanım Kuralı"}
+NAMES = {"en": "English", "tr": "Turkish"}
 GEMINI_LIMIT = 24000
 
 
@@ -154,33 +156,98 @@ def mcp_remove(path, apply):
     print(result)
 
 
-def gemini_plan(path, template):
+def languages_in(data):
+    """Languages whose section heading is present as a line of its own."""
+    text = data.decode("utf-8", "replace")
+    return [k for k, h in HEADINGS.items() if re.search(rf"^{re.escape(h)}[ \t]*\r?$", text, re.M)]
+
+
+def template_text(template):
+    return read(template).decode("utf-8").rstrip() + "\n"
+
+
+def gemini_plan(path, template, language, explicit):
+    """append | present | over_limit
+    keep:LANG    other language installed and no --language given
+    switch:LANG  other language installed by us, unedited, and --language given
+    locked:LANG  other language present, but edited or not recorded by us
+    """
     current = read(path) or b""
-    if HEADING.encode() in current:
+    found = languages_in(current)
+    size = len(template_text(template).encode())
+    if language in found:
         print("present")
-    elif len(current) + len(read(template)) + 2 > GEMINI_LIMIT:
+    elif found:
+        added = load_state().get("gemini", {}).get("added", "").encode()
+        if explicit != "1":
+            print("keep:" + NAMES[found[0]])
+        elif len(found) > 1 or not added or current.count(added) != 1:
+            print("locked:" + NAMES[found[0]])
+        elif len(current) - len(added) + size + 2 > GEMINI_LIMIT:
+            print("over_limit")
+        else:
+            print("switch:" + NAMES[found[0]])
+    elif len(current) + size + 2 > GEMINI_LIMIT:
         print("over_limit")
     else:
         print("append")
 
 
-def gemini_apply(path, template):
+def gemini_apply(path, template, language):
+    """Append the section, or replace our own unedited one in place."""
     raw = read(path)
     current = raw or b""
-    text = read(template).decode("utf-8").rstrip() + "\n"
-    sep = "" if not current else "\n" if current.endswith(b"\n") else "\n\n"
-    added = sep + text
-    write(path, current + added.encode())
     state = load_state()
-    state["gemini"] = {"path": path, "added": added, "created": raw is None}
+    old = state.get("gemini")
+    text = template_text(template)
+    if languages_in(current):
+        if not old or current.count(old["added"].encode()) != 1:
+            refuse(f"The Headroom section in {path} was not added by this installer or was edited. It was not changed.")
+        added = old["added"][: len(old["added"]) - len(old["added"].lstrip("\n"))] + text
+        write(path, current.replace(old["added"].encode(), added.encode()))
+        created = old.get("created", False)
+    else:
+        added = ("" if not current else "\n" if current.endswith(b"\n") else "\n\n") + text
+        write(path, current + added.encode())
+        created = raw is None
+    state["gemini"] = {"path": path, "added": added, "created": created, "language": language}
     save_state(state)
+
+
+def gemini_check(path, templates_dir):
+    """For doctor: prints 'pass|warn|fail <message>'."""
+    current = read(path)
+    if current is None:
+        print(f"fail GEMINI.md not found at {path}")
+        return
+    size = f"{len(current)}/{GEMINI_LIMIT} bytes"
+    found = languages_in(current)
+    record = load_state().get("gemini") or {}
+    # v1.0.x did not record the language; its only template was Turkish.
+    expected = record.get("language", "tr") if record else None
+    if not found:
+        print("fail GEMINI.md has no Headroom rules section")
+    elif expected and expected not in found:
+        print(f"fail GEMINI.md should have the {NAMES[expected]} Headroom rules, but has {NAMES[found[0]]}")
+    elif len(found) > 1:
+        print("warn GEMINI.md has both the English and the Turkish Headroom rules; keep one")
+    else:
+        lang = found[0]
+        template = os.path.join(templates_dir, "GEMINI.md" if lang == "en" else "GEMINI.tr.md")
+        known = [template_text(template).encode()] + ([record["added"].encode()] if record else [])
+        if not any(k in current for k in known):
+            print(f"warn GEMINI.md has {NAMES[lang]} Headroom rules, but the text differs from the installed version")
+        elif len(current) > GEMINI_LIMIT:
+            print(f"warn GEMINI.md has the {NAMES[lang]} Headroom rules but exceeds Antigravity's limit ({size})")
+        else:
+            print(f"pass GEMINI.md has the complete {NAMES[lang]} Headroom rules ({size})")
 
 
 def gemini_remove(path, apply):
     state = load_state()
     record = state.get("gemini")
     current = read(path) or b""
-    if HEADING.encode() not in current:
+    if not languages_in(current):
         result = "none"
     elif not record:
         result = "foreign"
@@ -297,6 +364,7 @@ command, args = sys.argv[2], sys.argv[3:]
     "mcp-remove": lambda p, a: mcp_remove(p, a == "apply"),
     "gemini-plan": gemini_plan,
     "gemini-apply": gemini_apply,
+    "gemini-check": gemini_check,
     "gemini-remove": lambda p, a: gemini_remove(p, a == "apply"),
     "plist-write": plist_write,
     "other-agents": other_agents,

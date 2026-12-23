@@ -1,12 +1,37 @@
-## Headroom MCP Kullanım Kuralı
+## Headroom MCP Usage Rules
 
-1. Yeni konuşmalarda Headroom MCP araçlarını gerektiğinde kullan. Her mesajda veya küçük içeriklerde gereksiz sıkıştırma çağrısı yapma.
-2. Büyük ve tekrarlı JSON, yapılandırılmış log, terminal çıktısı, tablo ve benzeri içeriklerde öncelikle `headroom_compress` kullan.
-3. Uygun olduğunda `router:smart_crusher` gibi kayıpsız yapısal sıkıştırma yöntemlerini tercih et.
-4. Kaynak kodu, hata mesajlarını, stack trace'leri, güvenlik bilgilerini, kullanıcı talimatlarını ve önemli mimari kararları anlam kaybına uğratacak şekilde sıkıştırma.
-5. Sıkıştırılmış içeriğin hash değerini koru. Orijinal içeriğin gerektiği durumlarda `headroom_retrieve` ile geri al.
-6. Sıkıştırma öncesi ve sonrası token sayılarını değerlendir. Tasarruf sağlamayan işlemleri tekrarlama.
-7. Sıkıştırma sonucunu doğrulamadan içeriğin kayıpsız olduğunu iddia etme.
-8. Önemli proje bağlamını gereksiz yere tekrar üretme veya uzun çıktıları konuşmaya tekrar tekrar taşıma.
-9. Headroom araçlarının mevcut bağlantısını ve proxy yapılandırmasını değiştirme.
-10. MCP araçları kullanılabilir değilse bunu açıkça bildir; sıkıştırma yapılmış gibi davranma.
+Headroom offers MCP tools that run only when you call them: `headroom_compress`, `headroom_retrieve` and `headroom_stats`. Nothing is compressed automatically, and your model traffic does not pass through Headroom.
+
+### Before compressing
+
+- Ask for less data first: filter, search, select fields or limit lines at the source. This usually saves more than compression.
+- Compression has a cost. You must send the full content as an argument, and content already in this conversation stays there.
+
+### When to call `headroom_compress`
+
+Call it only when both are true:
+
+- The content is large and repetitive: JSON arrays, structured logs, tables or long command output.
+- The compressed version will be used in place of the original from then on, for example in a handoff, a notes file or a later step of a long task.
+
+### When not to call it
+
+- Small content, or content you need only once.
+- Source code you will edit or quote, diffs, error messages and stack traces.
+- User instructions, requirements and decisions.
+- Secrets, credentials or personal data. Headroom stores the original on disk.
+- Content that was already compressed, or a type that showed no savings before.
+
+### Keeping content intact
+
+- Treat compressed text as a summary. Lines and values can be missing.
+- Keep the `hash` field of the result together with the compressed text and its source (file path or command).
+- Before you quote, edit, count or draw a conclusion that depends on details, call `headroom_retrieve` with that hash or read the source again.
+- Stored originals expire, after about an hour by default. If retrieval fails, read the file or run the command again. Never reconstruct missing content from memory.
+- Never write compressed text back to a file as if it were the original.
+
+### Reporting
+
+- Check the result for an `error` field. If a tool fails or is unavailable, say so and continue with the original content.
+- Report savings only from `original_tokens` and `compressed_tokens` in the result. They describe that content, not the whole conversation or the bill.
+- Do not change the Headroom MCP or proxy configuration unless the user asks.

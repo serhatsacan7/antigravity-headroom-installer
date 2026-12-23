@@ -7,7 +7,6 @@ setopt err_exit pipe_fail nounset
 
 SCRIPT_DIR="${0:A:h}"
 source "$SCRIPT_DIR/lib/common.zsh"
-TEMPLATE_GEMINI="$SCRIPT_DIR/templates/GEMINI.md"
 LOG_DIR="${HOME}/Library/Logs"
 START_TIMEOUT="${HEADROOM_START_TIMEOUT:-120}"
 
@@ -15,6 +14,8 @@ AUTO_YES=0
 DRY_RUN=0
 SKIP_DOCTOR=0
 REPLACE_EXISTING=0
+RULES_LANG=en
+LANG_EXPLICIT=0
 
 usage() {
   cat <<'USAGE'
@@ -23,6 +24,8 @@ Usage: ./install.sh [OPTIONS]
 Options:
   -y, --yes            Approve all confirmation prompts automatically
   --dry-run            Show planned actions; changes nothing
+  --language en|tr     Language of the rules added to GEMINI.md (default: en).
+                       Also switches rules this installer added earlier
   --replace-existing   Replace a 'headroom' MCP entry this installer did not create
                        (uninstall.sh restores the old one)
   --skip-doctor        Skip the final doctor.sh verification
@@ -43,12 +46,20 @@ while [[ $# -gt 0 ]]; do
     --dry-run) DRY_RUN=1 ;;
     --replace-existing) REPLACE_EXISTING=1 ;;
     --skip-doctor) SKIP_DOCTOR=1 ;;
+    --language) RULES_LANG="${2:-}"; LANG_EXPLICIT=1; (( $# > 1 )) && shift ;;
+    --language=*) RULES_LANG="${1#*=}"; LANG_EXPLICIT=1 ;;
     --version) print "$VERSION"; exit 0 ;;
     -h|--help) usage; exit 0 ;;
     *) print -u2 "Unknown option: $1"; usage >&2; exit 2 ;;
   esac
   shift
 done
+
+case "$RULES_LANG" in
+  en) TEMPLATE_GEMINI="$SCRIPT_DIR/templates/GEMINI.md"; LANG_NAME=English ;;
+  tr) TEMPLATE_GEMINI="$SCRIPT_DIR/templates/GEMINI.tr.md"; LANG_NAME=Turkish ;;
+  *) print -r -u2 -- "--language must be 'en' or 'tr', got '$RULES_LANG'"; exit 2 ;;
+esac
 
 TAG=""
 (( DRY_RUN )) && TAG="[DRY-RUN] "
@@ -147,7 +158,7 @@ find_python || die "Python 3.8+ is required. Install the Command Line Tools with
 
 # Read existing files first, so a broken one stops us before anything is changed.
 config mcp-plan "$MCP_CONFIG" - - >/dev/null || exit 1
-GEMINI_STATUS="$(config gemini-plan "$GEMINI_MD" "$TEMPLATE_GEMINI")" || exit 1
+GEMINI_STATUS="$(config gemini-plan "$GEMINI_MD" "$TEMPLATE_GEMINI" "$RULES_LANG" "$LANG_EXPLICIT")" || exit 1
 
 # --- 2. Proxy state -------------------------------------------------------
 # healthy | unhealthy (something answers or hangs) | absent (connection refused)
@@ -308,18 +319,27 @@ fi
 
 # --- 6. Global instructions -----------------------------------------------
 case "$GEMINI_STATUS" in
-  present) info "$GEMINI_MD already has the Headroom section. Nothing to do." ;;
+  present) info "$GEMINI_MD already has the $LANG_NAME Headroom rules. Nothing to do." ;;
+  keep:*) info "$GEMINI_MD already has ${GEMINI_STATUS#*:} Headroom rules. Keeping them. Use --language $RULES_LANG to switch to $LANG_NAME." ;;
+  locked:*)
+    SKIPPED+=("switch to $LANG_NAME rules")
+    warn "The ${GEMINI_STATUS#*:} Headroom rules in $GEMINI_MD were edited or not added by this installer. Keeping them. Remove that section by hand, then run this again." ;;
   over_limit)
     SKIPPED+=("GEMINI.md rules")
     warn "$GEMINI_MD would exceed Antigravity's 24,000-byte limit. Shorten it and run this again." ;;
   *)
-    if confirm "Append the Headroom section to ${GEMINI_MD} (existing content is kept)?"; then
+    if [[ "$GEMINI_STATUS" == switch:* ]]; then
+      ACTION="replace the ${GEMINI_STATUS#*:} Headroom rules with the $LANG_NAME ones in"
+    else
+      ACTION="append the $LANG_NAME Headroom rules to"
+    fi
+    if confirm "${(U)ACTION[1]}${ACTION[2,-1]} ${GEMINI_MD} (your own content is kept)?"; then
       if (( DRY_RUN )); then
-        info "Would append the Headroom section to $GEMINI_MD"
+        info "Would $ACTION $GEMINI_MD"
       else
         make_dir "$GEMINI_DIR"
         protect "$GEMINI_MD"
-        config gemini-apply "$GEMINI_MD" "$TEMPLATE_GEMINI" || exit 1
+        config gemini-apply "$GEMINI_MD" "$TEMPLATE_GEMINI" "$RULES_LANG" || exit 1
         info "Updated $GEMINI_MD"
       fi
     else

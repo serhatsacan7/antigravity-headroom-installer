@@ -20,10 +20,26 @@ print -r -- '{"mcpServers": {"other": {"command": "x"}}}' > "$T/.gemini/config/m
 print -r -- '# Mine' > "$T/.gemini/GEMINI.md"
 cp -R "$T/.gemini" "$T/before"
 cd "$REPO"
-print "=== install";   ./install.sh --yes
+print "=== install (English default)"; ./install.sh --yes
+grep -qx '## Headroom MCP Usage Rules' "$T/.gemini/GEMINI.md"
 print "=== reinstall"; ./install.sh --yes
 print "=== uninstall"; ./uninstall.sh --yes
 diff -r "$T/before" "$T/.gemini"
+if git rev-parse -q --verify v1.0.1 >/dev/null; then
+  print "=== upgrade from the real v1.0.1"
+  mkdir "$T/old"; git archive v1.0.1 | tar -x -C "$T/old"
+  "$T/old/install.sh" --yes
+  cp "$T/.gemini/GEMINI.md" "$T/v101.md"
+  ./install.sh --yes
+  cmp "$T/.gemini/GEMINI.md" "$T/v101.md"
+  print "=== switch to English"; ./install.sh --yes --language en
+  grep -qx '## Headroom MCP Usage Rules' "$T/.gemini/GEMINI.md"
+  if grep -q 'Kullanım Kuralı' "$T/.gemini/GEMINI.md"; then print "[FAIL] Turkish rules left behind"; exit 1; fi
+  ./uninstall.sh --yes
+  diff -r "$T/before" "$T/.gemini"
+else
+  print "[SKIP] upgrade: tag v1.0.1 not available"
+fi
 if launchctl print "gui/$(id -u)/$AHI_LABEL" >/dev/null 2>&1; then print "[FAIL] agent still loaded"; exit 1; fi
 [[ -z "$(/usr/sbin/lsof -nP -tiTCP:$HEADROOM_PROXY_PORT -sTCP:LISTEN)" ]]
-print "[PASS] integration: install, reinstall, uninstall; configs identical, agent and port gone"
+print "[PASS] integration: install, reinstall, upgrade, language switch, uninstall; configs identical, agent and port gone"

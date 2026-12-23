@@ -70,30 +70,13 @@ else
   fail "Headroom CLI not found or not executable: ${HEADROOM_BIN:-unset}"
 fi
 
-# 5. Check GEMINI.md global instructions
-if [[ -f "$GEMINI_MD" ]]; then
-  GEMINI_CHECK="$("$PYTHON_BIN" - "$GEMINI_MD" <<'PY'
-import sys
-with open(sys.argv[1], "rb") as f:
-    b = f.read()
-has_section = b"## Headroom MCP Kullan\xc4\xb1m Kural\xc4\xb1" in b
-print(f"{len(b)}:{1 if has_section else 0}")
-PY
-)" || GEMINI_CHECK="0:0"
-  local g_bytes="${GEMINI_CHECK%%:*}"
-  local g_has="${GEMINI_CHECK##*:}"
-  if [[ "$g_has" == "1" ]]; then
-    if (( g_bytes <= 24000 )); then
-      pass "GEMINI.md contains Headroom rules (${g_bytes}/24000 bytes)"
-    else
-      warn "GEMINI.md contains Headroom rules but exceeds 24,000 bytes (${g_bytes} bytes)"
-    fi
-  else
-    fail "GEMINI.md unreadable or missing '## Headroom MCP Kullanım Kuralı'"
-  fi
-else
-  fail "GEMINI.md not found at $GEMINI_MD"
-fi
+# 5. Check the rules in GEMINI.md: right language, complete text, within the size limit
+GEMINI_CHECK="$(config gemini-check "$GEMINI_MD" "$SCRIPT_DIR/templates")" || GEMINI_CHECK="fail GEMINI.md could not be checked (see error above)"
+case "$GEMINI_CHECK" in
+  pass\ *) pass "${GEMINI_CHECK#* }" ;;
+  warn\ *) warn "${GEMINI_CHECK#* }" ;;
+  *) fail "${GEMINI_CHECK#* }" ;;
+esac
 
 # 6. Check Proxy /health (2xx + valid JSON + status == "healthy" + ready is boolean true)
 PROXY_READY=0
