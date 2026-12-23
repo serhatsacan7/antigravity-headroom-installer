@@ -175,7 +175,23 @@ python3 tests/run_tests.py               # throwaway HOME folders, fake launchct
 tests/integration.sh ~/.local/bin/headroom   # real launchd and real headroom, separate label and port
 ```
 
-<!-- RESULTS -->
+### Results for v1.1.0 (23 December 2026)
+
+[Clean-Mac run](https://github.com/serhatsacan7/headroom-for-antigravity/actions/runs/51285370105) of commit `f26c972` on fresh GitHub-hosted machines without uv, Headroom or `~/.gemini`. Only this README changed after that commit.
+
+| Scenario | macOS 15.8 Intel | macOS 15.8 Apple silicon | macOS 26.7 Apple silicon |
+|---|---|---|---|
+| Test suite (64 tests: both languages, reinstall, switching, rollback, dry run, uninstall) | Pass | Pass | Pass |
+| `--dry-run` creates no files | Pass | Pass | Pass |
+| Clean install: uv, real Headroom 0.46.0, real launchd, `doctor.sh` | Pass | Pass | Pass |
+| Second install leaves the configs identical | Pass | Pass | Pass |
+| Second macOS account, sharing the running proxy | Pass | Pass | Pass |
+| Uninstall removes configs, agent and proxy | Pass | Pass | Pass |
+| Turkish install and uninstall | Pass | Pass | Pass |
+| Upgrade from v1.0.1 keeps the Turkish rules; `--language en` switches them | Pass | Pass | Pass |
+| Account without a desktop session: clear error, rolled back | Pass | Pass | Pass |
+
+On macOS 27.2 (Apple silicon, a Mac already in use): 63 tests passed and 1 was skipped (uv was installed), and `tests/integration.sh` passed.
 
 ### Not tested
 
