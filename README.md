@@ -17,7 +17,7 @@ Headroom for Antigravity is a macOS installer that connects Google Antigravity t
 | **Verification** | `doctor.sh` compresses a sample, retrieves it and compares SHA-256 hashes |
 | **Cleanup** | Rollback on failure, and an uninstaller that removes only what was added |
 
-**What it does not do:** it does not compress your Antigravity traffic automatically, and it does not route model requests through the proxy. The agent calls the tools on demand. See [When does compression help?](#when-does-compression-help)
+**What it does not do:** it does not compress your Antigravity traffic automatically, and it does not route model requests through the proxy. The agent calls the tools on demand. See [When does compression help?](#when-does-compression-help) and [how it works](docs/ARCHITECTURE.md).
 
 This is an independent project. It is not affiliated with Google or Headroom Labs.
 
@@ -205,6 +205,10 @@ The three MCP tools were invoked by hand inside Antigravity with v1.1.0. Tool ex
 - The LaunchAgent after a logout or restart.
 - macOS 14 and older, and a Mac without the Command Line Tools.
 - Headroom versions other than those listed above.
+
+## Contributing
+
+Reports from setups listed under [Not tested](#not-tested) are the most useful contribution right now, including reports that the tools did not help. See [CONTRIBUTING.md](CONTRIBUTING.md), or ask in [Discussions](https://github.com/serhatsacan7/headroom-for-antigravity/discussions).
 
 ## About the name
 

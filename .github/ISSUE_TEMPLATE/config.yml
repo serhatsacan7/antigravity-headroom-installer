@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or idea
+    url: https://github.com/serhatsacan7/headroom-for-antigravity/discussions
+    about: Ask how something works, or suggest an idea.
+  - name: Problem in Headroom itself
+    url: https://github.com/headroomlabs-ai/headroom/issues
+    about: This repository only covers the setup for Antigravity.

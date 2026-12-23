@@ -1,0 +1,23 @@
+name: Setup or usage report
+description: It worked, it did not help, or you tried it on an untested setup
+labels: [report]
+body:
+  - type: input
+    id: setup
+    attributes:
+      label: Your setup
+      description: macOS version, Mac type, Antigravity version, Headroom version
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you try, and what happened?
+      description: Results where the tools did not help are welcome too.
+    validations:
+      required: true
+  - type: textarea
+    id: numbers
+    attributes:
+      label: Measurements (optional)
+      description: If you share token numbers, say how you measured them and whether tool-call overhead is included.

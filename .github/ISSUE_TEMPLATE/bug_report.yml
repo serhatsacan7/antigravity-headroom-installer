@@ -1,0 +1,33 @@
+name: Bug report
+description: install.sh, doctor.sh or uninstall.sh did something wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove private data first. Output contains local paths with your user name, and `mcp_config.json` may contain API keys of other servers.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Command and output
+      description: The command you ran and what it printed.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of ./doctor.sh
+      render: text
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Output of `./install.sh --version`, `sw_vers -productVersion`, `uname -m` and `headroom --version`
+    validations:
+      required: true
