@@ -177,7 +177,7 @@ tests/integration.sh ~/.local/bin/headroom   # real launchd and real headroom, s
 
 ### Results for v1.1.0 (23 December 2026)
 
-[Clean-Mac run](https://github.com/serhatsacan7/headroom-for-antigravity/actions/runs/51285370105) of commit `f26c972` on fresh GitHub-hosted machines without uv, Headroom or `~/.gemini`. Only this README changed after that commit.
+[Clean-Mac run](https://github.com/serhatsacan7/headroom-for-antigravity/actions/runs/51285370105) of commit `f26c972` on fresh GitHub-hosted machines without uv, Headroom or `~/.gemini`. Only documentation changed after that commit.
 
 | Scenario | macOS 15.8 Intel | macOS 15.8 Apple silicon | macOS 26.7 Apple silicon |
 |---|---|---|---|
