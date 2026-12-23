@@ -5,6 +5,14 @@
 **Status:** Passed  
 **Scope:** Tool availability, tool execution, content retrieval, and data integrity.
 
+This document covers three separate things:
+
+| Topic | Source | Status |
+|---|---|---|
+| Antigravity MCP integration (Sections 1, 3, 4 and 5) | Tools invoked manually inside Antigravity | Passed |
+| Shared proxy statistics (Section 2) | Claude Code traffic through the local proxy | Informational; not Antigravity usage |
+| Antigravity token efficiency (Section 7) | Controlled A/B benchmark | Pending |
+
 ## 1. Verification Summary
 
 Headroom MCP tools were successfully invoked and verified within the Antigravity environment.
@@ -17,7 +25,7 @@ The verification confirmed that:
 - Retrieved content matches the original input byte-for-byte.
 - No project files were modified during verification.
 
-## 2. Statistics Snapshot
+## 2. Shared Proxy Statistics Snapshot (Claude Code Traffic)
 
 The `headroom_stats` response reported the following historical usage statistics:
 
@@ -35,6 +43,10 @@ The `headroom_stats` response reported the following historical usage statistics
 | Reported cost reduction | 4.1% |
 
 These figures are reported by the Headroom statistics tool. They are not an independently controlled benchmark of total Antigravity token consumption.
+
+These figures come from the shared local proxy. When checked, all of its recorded requests came from Claude Code, not Antigravity. They do not measure Antigravity usage. Request counts are shown as reported and do not add up exactly.
+
+In particular, the 3.4% compression savings and the $2.47 cost difference must not be attributed to Antigravity.
 
 ## 3. Compression Test
 
@@ -93,10 +105,10 @@ It does not establish:
 
 - That Antigravity's entire model traffic is routed through Headroom.
 - That every agent task benefits from compression.
-- That total Antigravity token consumption is reduced by the reported historical savings percentage.
+- That total Antigravity token consumption is reduced. The savings percentage in Section 2 comes from Claude Code traffic.
 - That task quality remains unchanged under compression.
 
-The statistics snapshot is operational telemetry, not a controlled A/B benchmark.
+The statistics snapshot is operational telemetry from Claude Code traffic, not a controlled A/B benchmark.
 
 ## 7. Next Validation Stage
 

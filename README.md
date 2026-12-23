@@ -193,10 +193,14 @@ tests/integration.sh ~/.local/bin/headroom   # real launchd and real headroom, s
 
 On macOS 27.2 (Apple silicon, a Mac already in use): 63 tests passed and 1 was skipped (uv was installed), and `tests/integration.sh` passed.
 
+### Verified manually inside Antigravity
+
+The three MCP tools were invoked by hand inside Antigravity with v1.1.0. Tool execution and content retrieval worked, and the retrieved content matched the original. This was one small payload, not an automated test. See [the verification evidence](docs/VERIFICATION_EVIDENCE.md).
+
 ### Not tested
 
-- How closely the Antigravity agent follows the rules in `GEMINI.md`, and any resulting change in total token use.
-- The Antigravity app itself loading the MCP server. `doctor.sh` talks to the server directly, over the same stdio protocol.
+- How closely the Antigravity agent follows the rules in `GEMINI.md`. This has not been measured.
+- The effect on total Antigravity token consumption. It remains unverified; a controlled A/B benchmark is pending.
 - A second account with its own desktop session, and two accounts that each want their own proxy. They need different values of `HEADROOM_PROXY_PORT`.
 - The LaunchAgent after a logout or restart.
 - macOS 14 and older, and a Mac without the Command Line Tools.
